@@ -8,8 +8,8 @@ import { closeRedis } from '../redis';
 
 // ── Test pool (krishnabyrr_test, set via setupFiles) ─────────────────────────
 const testPool = new Pool({
-  host: 'localhost',
-  port: 5432,
+  host: process.env.DB_HOST ?? 'localhost',
+  port: parseInt(process.env.DB_PORT ?? '5432', 10),
   user: process.env.DB_USER ?? 'vijayagarwal',
   password: process.env.DB_PASSWORD ?? undefined,
   database: 'krishnabyrr_test',

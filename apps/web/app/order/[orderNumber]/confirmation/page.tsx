@@ -5,6 +5,7 @@ import { useParams, useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { apiClient, formatINR } from '@/lib/api';
 import { useIsLoggedIn } from '@/contexts/AuthContext';
+import { payWithRazorpay, type RazorpayPayment } from '@/lib/razorpay';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -74,6 +75,9 @@ export default function ConfirmationPage() {
   const [settings, setSettings]     = useState<Settings>({});
   const [loading, setLoading]       = useState(true);
   const [awaitingPhonePe, setAwaitingPhonePe] = useState(false);
+  const [reloadKey, setReloadKey]   = useState(0);
+  const [paying, setPaying]         = useState(false);
+  const [payError, setPayError]     = useState<string | null>(null);
 
   useEffect(() => {
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -112,9 +116,38 @@ export default function ConfirmationPage() {
       }
     }
 
-    load();
+    load(reloadKey > 0);
     return () => { if (pollTimer) clearTimeout(pollTimer); };
-  }, [orderNumber, guestEmail, router]);
+  }, [orderNumber, guestEmail, router, reloadKey]);
+
+  // Re-opens Razorpay for an order whose checkout modal was closed unpaid.
+  async function completePayment() {
+    if (!order) return;
+    setPaying(true);
+    setPayError(null);
+    try {
+      const res = await apiClient.post<{ data: { payment: RazorpayPayment } }>(
+        `/orders/${orderNumber}/pay`,
+        guestEmail ? { email: guestEmail } : {},
+      );
+      const outcome = await payWithRazorpay({
+        orderNumber,
+        payment: res.data.data.payment,
+        prefill: {
+          name:    order.shipping_address.name,
+          email:   order.guest_email ?? undefined,
+          contact: order.shipping_address.phone,
+        },
+      });
+      if (outcome !== 'dismissed') setReloadKey(k => k + 1);
+    } catch (err: unknown) {
+      const e = err as { response?: { data?: { error?: { message?: string } } } };
+      setPayError(e?.response?.data?.error?.message ?? 'Could not start the payment. Please try again.');
+      setReloadKey(k => k + 1);
+    } finally {
+      setPaying(false);
+    }
+  }
 
   if (loading) {
     return (
@@ -127,6 +160,10 @@ export default function ConfirmationPage() {
   if (!order) return null;
 
   const isGuest        = !order.customer_id;
+  const isCancelled    = order.fulfillment_status === 'cancelled';
+  const awaitingRazorpay = !isCancelled
+    && order.payment_method === 'razorpay'
+    && order.payment_status === 'pending';
   const whatsappNumber = settings.whatsapp_number?.replace(/\D/g, '');
   const phone          = order.shipping_address.phone;
 
@@ -152,19 +189,58 @@ export default function ConfirmationPage() {
 
         {/* Header */}
         <div className="bg-white rounded-2xl p-8 shadow-sm text-center space-y-4">
-          {/* Checkmark */}
-          <div className="mx-auto w-16 h-16 rounded-full flex items-center justify-center" style={{ background: 'rgba(39,174,96,0.1)' }}>
-            <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24" style={{ color: 'var(--kb-success)' }}>
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
-            </svg>
-          </div>
+          {awaitingRazorpay ? (
+            <>
+              <div className="mx-auto w-16 h-16 rounded-full flex items-center justify-center" style={{ background: 'rgba(200,151,26,0.12)' }}>
+                <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24" style={{ color: 'var(--kb-gold)' }}>
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l2.5 2.5M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              </div>
+              <h1 className="font-display text-4xl font-semibold" style={{ color: 'var(--kb-charcoal)' }}>
+                Payment not completed
+              </h1>
+              <p className="text-base" style={{ color: 'var(--kb-muted)' }}>
+                {order.shipping_address.name}, your items are reserved for a short while. Complete the payment to confirm your order.
+              </p>
+              <button
+                type="button"
+                onClick={completePayment}
+                disabled={paying}
+                className="w-full sm:w-auto px-8 py-3 rounded-xl text-white font-semibold disabled:opacity-60"
+                style={{ background: 'var(--kb-teal)' }}
+              >
+                {paying ? 'Opening payment…' : `Complete payment · ${formatINR(Number(order.total))}`}
+              </button>
+              {payError && <p className="text-sm" style={{ color: 'var(--kb-error, #b42318)' }}>{payError}</p>}
+            </>
+          ) : isCancelled ? (
+            <>
+              <h1 className="font-display text-4xl font-semibold" style={{ color: 'var(--kb-charcoal)' }}>
+                Order cancelled
+              </h1>
+              <p className="text-base" style={{ color: 'var(--kb-muted)' }}>
+                {order.payment_status === 'failed'
+                  ? 'No payment was received for this order, so it has been cancelled. You can place it again from the shop.'
+                  : 'This order has been cancelled. WhatsApp us if you have any questions.'}
+              </p>
+            </>
+          ) : (
+            <>
+              {/* Checkmark */}
+              <div className="mx-auto w-16 h-16 rounded-full flex items-center justify-center" style={{ background: 'rgba(39,174,96,0.1)' }}>
+                <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24" style={{ color: 'var(--kb-success)' }}>
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                </svg>
+              </div>
 
-          <h1 className="font-display text-4xl font-semibold" style={{ color: 'var(--kb-charcoal)' }}>
-            Order Confirmed!
-          </h1>
-          <p className="text-base" style={{ color: 'var(--kb-muted)' }}>
-            Thank you, {order.shipping_address.name}
-          </p>
+              <h1 className="font-display text-4xl font-semibold" style={{ color: 'var(--kb-charcoal)' }}>
+                Order Confirmed!
+              </h1>
+              <p className="text-base" style={{ color: 'var(--kb-muted)' }}>
+                Thank you, {order.shipping_address.name}
+              </p>
+            </>
+          )}
 
           {/* Order number chip */}
           <div className="inline-block px-4 py-1.5 rounded-full border font-mono text-sm font-medium"
@@ -174,6 +250,7 @@ export default function ConfirmationPage() {
         </div>
 
         {/* What Happens Next */}
+        {!awaitingRazorpay && !isCancelled && (
         <div className="rounded-2xl p-6 space-y-4" style={{ background: 'rgba(26,107,107,0.06)', border: '1px solid rgba(26,107,107,0.15)' }}>
           <h2 className="font-semibold text-base" style={{ color: 'var(--kb-teal)' }}>What happens next?</h2>
           <ol className="space-y-3">
@@ -217,6 +294,7 @@ export default function ConfirmationPage() {
             ))}
           </ol>
         </div>
+        )}
 
         {/* Order Details (collapsible) */}
         <details open className="bg-white rounded-2xl shadow-sm overflow-hidden">
@@ -304,7 +382,7 @@ export default function ConfirmationPage() {
               Track your order easily
             </h3>
             <p className="text-sm mb-4" style={{ color: 'var(--kb-muted)' }}>
-              Create a free account — your order will be linked automatically.
+              Create a free account — once you verify your WhatsApp number, your order is linked automatically.
             </p>
             <div className="flex flex-col sm:flex-row gap-3">
               <Link

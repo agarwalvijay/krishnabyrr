@@ -276,7 +276,7 @@ function NotificationsTab({ settings }: { settings: Record<string, unknown> }) {
         <input value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} className={inputCls} placeholder="+91…" />
       </Field>
       <Field label="Support Email">
-        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} placeholder="support@krishnabyrr.com" />
+        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} placeholder="support@krishnasbliss.com" />
       </Field>
       <button
         onClick={() => saveMutation.mutate({ whatsapp_number: whatsapp, support_email: email })}

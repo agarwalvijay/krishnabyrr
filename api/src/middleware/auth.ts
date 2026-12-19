@@ -107,10 +107,18 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
   const token = authHeader.slice(7);
   const secret = jwtSecret();
 
-  let payload: AdminTokenPayload;
+  let payload: AdminTokenPayload & { sub?: string };
   try {
-    payload = jwt.verify(token, secret) as AdminTokenPayload;
+    payload = jwt.verify(token, secret) as AdminTokenPayload & { sub?: string };
   } catch {
+    res.status(401).json({ error: { message: 'Invalid or expired token', code: 'INVALID_TOKEN' } });
+    return;
+  }
+
+  // Customer and admin tokens share JWT_SECRET. A customer token can never
+  // match an admin_users row today (different tables, random UUIDs), but don't
+  // rely on that: refuse customer tokens outright.
+  if (payload.sub === 'customer') {
     res.status(401).json({ error: { message: 'Invalid or expired token', code: 'INVALID_TOKEN' } });
     return;
   }

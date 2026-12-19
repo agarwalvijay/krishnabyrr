@@ -85,7 +85,7 @@ describe('POST /api/auth/login', () => {
 
   it('returns token on valid credentials', async () => {
     const res = await request(app).post('/api/auth/login').send({
-      email: 'login@authtest.com', password: 'Correct123',
+      identifier: 'login@authtest.com', password: 'Correct123',
     });
     expect(res.status).toBe(200);
     expect(res.body.data.token).toBeDefined();
@@ -94,14 +94,14 @@ describe('POST /api/auth/login', () => {
 
   it('is case-insensitive for email', async () => {
     const res = await request(app).post('/api/auth/login').send({
-      email: 'LOGIN@AUTHTEST.COM', password: 'Correct123',
+      identifier: 'LOGIN@AUTHTEST.COM', password: 'Correct123',
     });
     expect(res.status).toBe(200);
   });
 
   it('returns 401 for wrong password', async () => {
     const res = await request(app).post('/api/auth/login').send({
-      email: 'login@authtest.com', password: 'WrongPassword',
+      identifier: 'login@authtest.com', password: 'WrongPassword',
     });
     expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('INVALID_CREDENTIALS');
@@ -109,7 +109,7 @@ describe('POST /api/auth/login', () => {
 
   it('returns 401 for non-existent email', async () => {
     const res = await request(app).post('/api/auth/login').send({
-      email: 'ghost@authtest.com', password: 'Password123',
+      identifier: 'ghost@authtest.com', password: 'Password123',
     });
     expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('INVALID_CREDENTIALS');

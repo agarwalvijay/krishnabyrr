@@ -83,7 +83,7 @@ export default function LoginPage() {
                 type="email"
                 autoComplete="email"
                 autoFocus
-                placeholder="admin@krishnabyrr.com"
+                placeholder="admin@krishnasbliss.com"
                 {...register('email')}
               />
               {errors.email && (

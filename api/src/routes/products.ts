@@ -72,7 +72,10 @@ router.get('/', async (req, res, next) => {
     // ?ids=uuid1,uuid2,... shortcut for wishlist/batch fetch
     const idsParam = (req.query as Record<string, string>).ids;
     if (idsParam) {
-      const ids = idsParam.split(',').map(s => s.trim()).filter(Boolean).slice(0, 100);
+      // Drop anything that is not a UUID: Postgres would otherwise fail the
+      // ::uuid[] cast and the whole request would 500.
+      const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const ids = idsParam.split(',').map(s => s.trim()).filter(s => UUID_RE.test(s)).slice(0, 100);
       if (ids.length === 0) {
         res.json({ data: [], meta: { total: 0, page: 1, limit: 100, pages: 0 } });
         return;
@@ -87,7 +90,7 @@ router.get('/', async (req, res, next) => {
            ${SECOND_IMAGE_SUB},
            ${TAGS_SUB}
          FROM products p
-         WHERE p.id = ANY($1::uuid[])`,
+         WHERE p.id = ANY($1::uuid[]) AND p.status = 'active'`,
         [ids],
       );
       res.json({ data: rows, meta: { total: rows.length, page: 1, limit: rows.length, pages: 1 } });

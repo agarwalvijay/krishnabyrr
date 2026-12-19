@@ -12,40 +12,7 @@ import { useSiteSettings } from '@/contexts/SiteSettingsContext';
 import { apiClient, formatINR, imageUrl, type CartData, type CartTotals } from '@/lib/api';
 import ExchangePolicyModal from '@/components/ui/ExchangePolicyModal';
 import PhoneInput from '@/components/ui/PhoneInput';
-
-// ── Razorpay types (minimal) ───────────────────────────────────────────────────
-interface RazorpayOptions {
-  key: string;
-  amount: number;
-  currency: string;
-  name: string;
-  description: string;
-  order_id: string;
-  prefill?: { name?: string; email?: string; contact?: string };
-  theme?: { color?: string };
-  handler: (response: { razorpay_payment_id: string; razorpay_order_id: string; razorpay_signature: string }) => void;
-  modal?: { ondismiss?: () => void };
-}
-declare global {
-  interface Window { Razorpay: new (options: RazorpayOptions) => { open: () => void }; }
-}
-
-// ── Razorpay lazy loader ───────────────────────────────────────────────────────
-// Only injects the script when the user actually clicks "Proceed to Payment"
-function loadRazorpay(): Promise<void> {
-  return new Promise((resolve) => {
-    if (typeof window.Razorpay !== 'undefined') { resolve(); return; }
-    const existing = document.querySelector('script[src*="checkout.razorpay.com"]');
-    if (existing) {
-      existing.addEventListener('load', () => resolve());
-      return;
-    }
-    const s = document.createElement('script');
-    s.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    s.onload = () => resolve();
-    document.head.appendChild(s);
-  });
-}
+import { payWithRazorpay } from '@/lib/razorpay';
 
 // ── Zod schema ─────────────────────────────────────────────────────────────────
 
@@ -125,7 +92,7 @@ export default function CheckoutPage() {
   const [selectedAddressId, setSelectedAddressId] = useState<string | 'new' | null>(null);
   const [saveAddress, setSaveAddress]           = useState(false);
 
-  // Razorpay script is loaded lazily on demand (see loadRazorpay below)
+  // Razorpay script is loaded lazily on demand (see lib/razorpay.ts)
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -272,42 +239,26 @@ export default function CheckoutPage() {
       refreshCart().catch(() => {});
 
       if (payment.method === 'razorpay' && payment.key_id && payment.razorpay_order_id) {
-        // Load Razorpay script on demand (only when actually needed)
-        await loadRazorpay();
         setSubmitting(false);
-        const rzp = new window.Razorpay({
-          key:         payment.key_id,
-          amount:      payment.amount!,
-          currency:    payment.currency ?? 'INR',
-          name:        payment.name ?? "Krishna's Bliss",
-          description: payment.description ?? `Order ${orderNumber}`,
-          order_id:    payment.razorpay_order_id,
-          prefill: {
-            name:    values.name,
-            email:   values.email,
-            contact: values.phone,
+        const outcome = await payWithRazorpay({
+          orderNumber,
+          payment: {
+            key_id:            payment.key_id,
+            razorpay_order_id: payment.razorpay_order_id,
+            amount:            payment.amount!,
+            currency:          payment.currency,
+            name:              payment.name,
+            description:       payment.description,
           },
-          theme: { color: '#1a6b6b' },
-          handler: async (response) => {
-            try {
-              await apiClient.post(`/orders/${orderNumber}/verify-payment`, {
-                razorpay_order_id:   response.razorpay_order_id,
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_signature:  response.razorpay_signature,
-              });
-              router.push(`/order/${orderNumber}/confirmation${emailSuffix}`);
-            } catch {
-              showToast('Payment received but verification failed — please contact us.');
-              router.push(`/order/${orderNumber}/confirmation${emailSuffix}`);
-            }
-          },
-          modal: {
-            ondismiss: () => {
-              showToast('Payment was not completed. You can retry from your orders page.');
-            },
-          },
-        });
-        rzp.open();
+          prefill: { name: values.name, email: values.email, contact: values.phone },
+        }).catch(() => 'dismissed' as const); // script failed to load: the order page can retry
+        if (outcome === 'unverified') {
+          showToast('Payment received — we are confirming it and will WhatsApp you shortly.');
+        }
+        // The order exists and the cart is already empty, so staying on
+        // checkout is a dead end. The order page shows the payment state and,
+        // if the modal was closed, a "Complete payment" button.
+        router.push(`/order/${orderNumber}/confirmation${emailSuffix}`);
       } else if (payment.method === 'phonepe' && payment.redirect_url) {
         // Full-page redirect to PhonePe payment page
         window.location.href = payment.redirect_url;

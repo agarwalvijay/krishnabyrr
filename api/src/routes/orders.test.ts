@@ -3,7 +3,7 @@ import { Pool } from 'pg';
 import { serialize } from 'cookie';
 import { createTestPool } from '../db/client';
 import { getRedisClient, closeRedis } from '../redis';
-import { setCart } from '../services/cart';
+import { getCart, setCart, sessionOwnerKey, customerOwnerKey } from '../services/cart';
 import app from '../app';
 
 let db: Pool;
@@ -63,7 +63,7 @@ beforeEach(async () => {
     [activeProductId],
   );
 
-  await setCart(SESSION_ID, {
+  await setCart(sessionOwnerKey(SESSION_ID), {
     sessionId:  SESSION_ID,
     customerId: null,
     items: [{
@@ -194,7 +194,7 @@ describe('POST /api/orders — guest happy path', () => {
       `SELECT id, name, slug, sku, mrp::text, sale_price::text FROM products WHERE id = $1`,
       [activeProductId],
     );
-    await setCart(SESSION_ID2, {
+    await setCart(sessionOwnerKey(SESSION_ID2), {
       sessionId: SESSION_ID2, customerId: null,
       items: [{
         id: 'cart-item-002', productId: p.id, name: p.name, slug: p.slug, sku: p.sku,
@@ -318,6 +318,10 @@ describe('POST /api/orders — authenticated customer', () => {
     });
     customerToken = reg.body.data.token;
     customerId    = reg.body.data.customer.id;
+
+    // Logged-in carts live under the customer key, not the session key.
+    const sessionCart = await getCart(sessionOwnerKey(SESSION_ID));
+    await setCart(customerOwnerKey(customerId), { ...sessionCart!, customerId });
   });
 
   afterEach(async () => {
@@ -359,7 +363,7 @@ describe('GET /api/orders/:orderNumber', () => {
       `SELECT id, name, slug, sku, mrp::text, sale_price::text FROM products WHERE id = $1`,
       [activeProductId],
     );
-    await setCart(SESSION_ID, {
+    await setCart(sessionOwnerKey(SESSION_ID), {
       sessionId: SESSION_ID, customerId: null,
       items: [{
         id: 'fetch-cart-item', productId: p.id, name: p.name, slug: p.slug, sku: p.sku,

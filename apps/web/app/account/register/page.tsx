@@ -53,13 +53,10 @@ function RegisterPage() {
       const passwordVal = (showPassword ? values.password : '') || '';
       const result      = await registerCustomer(values.name, emailVal, values.phone, passwordVal);
 
-      // Link the guest order if we came from the confirmation page
-      if (linkedOrder && emailVal) {
-        try {
-          await apiClient.post('/auth/link-order', { orderNumber: linkedOrder, email: emailVal });
-          setLinkToast(true);
-        } catch {}
-      }
+      // Guest orders (including the one we came from, if any) are linked by
+      // the API once the phone number is verified on WhatsApp: that is the
+      // proof they belong to this customer.
+      if (linkedOrder) setLinkToast(true);
 
       // Show the pairing waiter so the user can verify their phone on WhatsApp
       // and the laptop completes automatically. If the API didn't issue a session
@@ -97,7 +94,7 @@ function RegisterPage() {
     <div className="min-h-screen flex items-center justify-center px-4 py-12" style={{ background: 'var(--kb-cream)' }}>
       {linkToast && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-5 py-3 rounded-xl text-white text-sm shadow-xl" style={{ background: 'var(--kb-success)' }}>
-          Account created! Your order has been linked.
+          Account created! Verify your WhatsApp number to link your order.
         </div>
       )}
 

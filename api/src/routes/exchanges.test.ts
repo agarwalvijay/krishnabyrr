@@ -2,7 +2,7 @@ import request from 'supertest';
 import { Pool } from 'pg';
 import { serialize } from 'cookie';
 import { createTestPool } from '../db/client';
-import { setCart } from '../services/cart';
+import { setCart, customerOwnerKey } from '../services/cart';
 import { getRedisClient, closeRedis } from '../redis';
 import app from '../app';
 
@@ -40,7 +40,7 @@ beforeAll(async () => {
     'SELECT id, name, slug, sku, mrp::text, sale_price::text FROM products WHERE id = $1',
     [activeProductId],
   );
-  await setCart(SESSION_ID, {
+  await setCart(customerOwnerKey(customerId), {
     sessionId: SESSION_ID, customerId,
     items: [{
       id: 'ex-cart-item', productId: p.id, name: p.name, slug: p.slug, sku: p.sku,
@@ -99,7 +99,7 @@ describe('POST /api/exchanges', () => {
       });
 
     expect(res.status).toBe(201);
-    expect(res.body.data.exchange_number).toMatch(/^KB-EX-\d{6}$/);
+    expect(res.body.data.exchange_number).toMatch(/^KB-\d{6}-EX-\d{3}$/);
     expect(res.body.data.status).toBe('requested');
   });
 
@@ -139,7 +139,7 @@ describe('POST /api/exchanges', () => {
     }>('SELECT id, name, slug, sku, mrp::text, sale_price::text FROM products WHERE id = $1', [activeProductId]);
 
     const SESSION_ID3 = 'exchange-test-session-003';
-    await setCart(SESSION_ID3, {
+    await setCart(customerOwnerKey(customerId), {
       sessionId: SESSION_ID3, customerId,
       items: [{
         id: 'ex-cart-item3', productId: p.id, name: p.name, slug: p.slug, sku: p.sku,
@@ -197,7 +197,7 @@ describe('GET /api/exchanges', () => {
     expect(Array.isArray(res.body.data)).toBe(true);
     // Should include the exchange created in the POST test
     const numbers = res.body.data.map((r: { exchange_number: string }) => r.exchange_number);
-    expect(numbers.some((n: string) => /^KB-EX-\d{6}$/.test(n))).toBe(true);
+    expect(numbers.some((n: string) => /^KB-\d{6}-EX-\d{3}$/.test(n))).toBe(true);
   });
 
   it('returns 401 without auth', async () => {

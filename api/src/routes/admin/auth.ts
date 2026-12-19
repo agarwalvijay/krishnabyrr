@@ -3,6 +3,7 @@ import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import pool from '../../db/client';
 import { requireAuth } from '../../middleware/auth';
+import { loginThrottle } from '../../services/rate-limit';
 
 const router = Router();
 
@@ -23,6 +24,14 @@ router.post('/login', async (req, res, next) => {
       return;
     }
 
+    const throttle = await loginThrottle('admin', email.trim(), req);
+    if (throttle.blocked) {
+      res.status(429).json({
+        error: { message: 'Too many login attempts. Please wait 15 minutes and try again.', code: 'RATE_LIMITED' },
+      });
+      return;
+    }
+
     const { rows: [user] } = await pool.query<{
       id: string; email: string; name: string; role: string;
       password_hash: string; is_active: boolean;
@@ -40,9 +49,12 @@ router.post('/login', async (req, res, next) => {
 
     if (!user || !user.is_active || !passwordMatch) {
       // Never distinguish wrong email vs wrong password
+      await throttle.fail();
       res.status(401).json({ error: { message: 'Invalid credentials', code: 'INVALID_CREDENTIALS' } });
       return;
     }
+
+    await throttle.succeed();
 
     // Update last_login
     pool.query('UPDATE admin_users SET last_login = NOW() WHERE id = $1', [user.id]).catch(() => {});

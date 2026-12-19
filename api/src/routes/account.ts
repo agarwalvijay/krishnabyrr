@@ -257,10 +257,27 @@ router.put('/profile', requireCustomerAuth, async (req, res, next) => {
       return;
     }
 
-    const { rows: [customer] } = await pool.query<{ id: string; email: string; name: string; phone: string | null }>(
-      `UPDATE customers SET name = $1, phone = $2, updated_at = NOW()
-       WHERE id = $3
-       RETURNING id, email, name, phone`,
+    if (cleanPhone) {
+      const { rows: taken } = await pool.query(
+        'SELECT 1 FROM customers WHERE phone = $1 AND id <> $2 LIMIT 1',
+        [cleanPhone, req.customer!.id],
+      );
+      if (taken.length > 0) {
+        res.status(409).json({ error: { message: 'This mobile number is already linked to another account', code: 'PHONE_TAKEN' } });
+        return;
+      }
+    }
+
+    // A new number has not been verified yet: phone_verified only ever vouches
+    // for the number it was earned on.
+    const { rows: [customer] } = await pool.query<{ id: string; email: string; name: string; phone: string | null; phone_verified: boolean }>(
+      `UPDATE customers
+          SET name           = $1,
+              phone          = $2::varchar,
+              phone_verified = CASE WHEN phone IS NOT DISTINCT FROM $2::varchar THEN phone_verified ELSE false END,
+              updated_at     = NOW()
+        WHERE id = $3
+        RETURNING id, email, name, phone, phone_verified`,
       [name.trim(), cleanPhone, req.customer!.id],
     );
 

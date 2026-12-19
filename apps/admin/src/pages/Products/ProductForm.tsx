@@ -1216,7 +1216,7 @@ export default function ProductForm() {
                 <label className="block text-sm font-medium text-kb-charcoal mb-1">URL Slug</label>
                 <input type="text" {...register('slug')} placeholder="product-url-slug" />
                 <div className="mt-1 text-xs text-kb-muted font-mono bg-gray-50 px-2 py-1.5 rounded border border-gray-100">
-                  krishnabyrr.com/product/{currentSlug || '…'}
+                  krishnasbliss.com/product/{currentSlug || '…'}
                 </div>
                 {!isNew && (
                   <p className="mt-1 text-xs text-kb-amber">

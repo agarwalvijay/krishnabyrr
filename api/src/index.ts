@@ -2,6 +2,7 @@ import 'dotenv/config';
 import app from './app';
 import pool from './db/client';
 import { getRedisClient } from './redis';
+import { startPaymentReconciler } from './services/razorpay-orders';
 
 const PORT = parseInt(process.env.PORT ?? '3001', 10);
 
@@ -27,8 +28,12 @@ async function start(): Promise<void> {
   console.log('[redis] Redis connected');
 
   app.listen(PORT, () => {
-    console.log(`[api] KrishnaByrr API running on http://localhost:${PORT}`);
+    console.log(`[api] Krishna's Bliss API running on http://localhost:${PORT}`);
   });
+
+  // Recovers payments the browser never confirmed and releases stock held by
+  // abandoned checkouts. See services/razorpay-orders.ts.
+  startPaymentReconciler();
 }
 
 start().catch((err) => {

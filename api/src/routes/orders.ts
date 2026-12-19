@@ -1,7 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { parse as parseCookie } from 'cookie';
 import crypto from 'crypto';
-import Razorpay from 'razorpay';
 import pool from '../db/client';
 import { getRedisClient } from '../redis';
 import {
@@ -12,17 +11,7 @@ import { streamInvoicePdf } from '../services/invoice-pdf';
 import { validateCoupon } from '../services/coupon-engine';
 import { optionalCustomerAuth, requireCustomerAuth } from '../middleware/auth';
 import { notifyNewOrder } from '../services/notifications';
-import { pushToCustomer } from '../services/push';
-import { sendOrderConfirmed } from '../services/whatsapp';
-import { createClaimToken } from '../services/claim-token';
-
-// Razorpay client — only initialised when env vars are present
-function getRazorpay(): Razorpay | null {
-  const keyId     = process.env.RAZORPAY_KEY_ID;
-  const keySecret = process.env.RAZORPAY_KEY_SECRET;
-  if (!keyId || !keySecret) return null;
-  return new Razorpay({ key_id: keyId, key_secret: keySecret });
-}
+import { getRazorpay, markRazorpayAuthorized } from '../services/razorpay-orders';
 
 // PhonePe payment initiation
 async function initiatePhonePe(params: {
@@ -140,7 +129,7 @@ function buildWhatsAppLink(
   const num = whatsappNumber.replace(/\D/g, '');
   if (!num) return null;
   const text = encodeURIComponent(
-    `Hi KrishnaByrr! I placed order ${orderNumber} for ₹${total.toLocaleString('en-IN')}. Please confirm and share the payment link.`,
+    `Hi Krishna's Bliss! I placed order ${orderNumber} for ₹${total.toLocaleString('en-IN')}. Please confirm and share the payment link.`,
   );
   return `https://wa.me/${num}?text=${text}`;
 }
@@ -254,8 +243,10 @@ router.post('/', optionalCustomerAuth, async (req: Request, res: Response, next:
         mrp: string; sale_price: string | null; stock_qty: number;
         gst_rate: string; hsn_code: string | null;
       }>(
+        // status = 'active': a product archived or unpublished after it went
+        // into someone's cart must not still be sellable.
         `SELECT id, name, slug, sku, mrp::text, sale_price::text, stock_qty, gst_rate::text, hsn_code
-         FROM products WHERE id = ANY($1::uuid[]) FOR UPDATE`,
+         FROM products WHERE id = ANY($1::uuid[]) AND status = 'active' FOR UPDATE`,
         [productIds],
       );
 
@@ -635,7 +626,10 @@ router.post('/:orderNumber/verify-payment', optionalCustomerAuth, async (req: Re
       .update(`${razorpay_order_id}|${razorpay_payment_id}`)
       .digest('hex');
 
-    if (expectedSignature !== razorpay_signature) {
+    const sigOk = typeof razorpay_signature === 'string'
+      && razorpay_signature.length === expectedSignature.length
+      && crypto.timingSafeEqual(Buffer.from(razorpay_signature), Buffer.from(expectedSignature));
+    if (!sigOk) {
       res.status(422).json({ error: { message: 'Payment verification failed', code: 'INVALID_SIGNATURE' } });
       return;
     }
@@ -681,71 +675,84 @@ router.post('/:orderNumber/verify-payment', optionalCustomerAuth, async (req: Re
       return;
     }
 
-    // Mark order as authorized (funds held, not yet captured)
-    const { rows: [updated] } = await pool.query<{
-      id: string; order_number: string; total: string;
-      line_items: Array<{ name: string; quantity: number }>;
-      shipping_address: { name: string; phone: string; pincode: string };
-      guest_email: string | null;
-    }>(
-      `UPDATE orders
-         SET payment_status          = 'authorized',
-             razorpay_payment_id     = $1,
-             razorpay_authorized_at  = NOW(),
-             updated_at              = NOW()
-       WHERE id = $2
-         AND payment_status = 'pending'
-       RETURNING id, order_number, total, line_items, shipping_address, guest_email`,
-      [razorpay_payment_id, existing.id],
-    );
-
+    // Mark order as authorized (funds held, not yet captured) and notify.
+    const updated = await markRazorpayAuthorized(existing.id, razorpay_payment_id);
     if (!updated) {
-      // Race: status changed between SELECT and UPDATE. Treat as a duplicate
-      // and don't fire notifications.
+      // Race: status changed between SELECT and UPDATE (e.g. the background
+      // reconciler got there first). Don't fire notifications twice.
       res.status(409).json({
         error: { message: 'Order state changed concurrently — please retry.', code: 'ORDER_STATE_CHANGED' },
       });
       return;
     }
 
-    // Notify owner — new order received, awaiting capture decision
-    notifyNewOrder({
-      orderNumber:     updated.order_number,
-      total:           parseFloat(updated.total),
-      itemCount:       updated.line_items.reduce((s, i) => s + i.quantity, 0),
-      itemNames:       updated.line_items.map(i => i.name),
-      customerName:    updated.shipping_address.name,
-      customerContact: updated.guest_email ?? updated.shipping_address.phone,
-      pincode:         updated.shipping_address.pincode,
-      paymentMethod:   'razorpay',
-    });
-
-    // WhatsApp order confirmed to customer (with one-time claim token —
-    // tapping the template button auto-creates/links their account).
-    const claimToken = await createClaimToken(updated.id, updated.shipping_address.phone);
-    sendOrderConfirmed({
-      phone:       updated.shipping_address.phone,
-      name:        updated.shipping_address.name,
-      orderNumber: updated.order_number,
-      total:       parseFloat(updated.total),
-      claimToken,
-    });
-
     res.json({ data: { order_number: updated.order_number, payment_status: 'authorized' } });
+  } catch (err) {
+    next(err);
+  }
+});
 
-    // Push notification — fire-and-forget, only for logged-in customers
-    if (updated.id) {
-      const { rows: [orderRow] } = await pool.query<{ customer_id: string | null }>(
-        `SELECT customer_id FROM orders WHERE id = $1`, [updated.id]
-      );
-      if (orderRow?.customer_id) {
-        pushToCustomer(orderRow.customer_id, {
-          title: 'Order Received!',
-          body:  `Your order #${updated.order_number} is confirmed. We'll process it shortly.`,
-          data:  { url: `/order/${updated.order_number}/confirmation` },
-        }).catch(() => {});
-      }
+// ── POST /api/orders/:orderNumber/pay ─────────────────────────────────────────
+// Re-opens payment for an order whose Razorpay checkout was closed before
+// paying. Razorpay accepts further payment attempts against the same order id,
+// so this returns the same payload POST /api/orders did. Access rules match
+// GET /:orderNumber: the owning customer, or a guest with the order's email.
+
+router.post('/:orderNumber/pay', optionalCustomerAuth, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { orderNumber } = req.params;
+    const { email } = req.body as { email?: string };
+
+    const { rows: [order] } = await pool.query<{
+      order_number: string; customer_id: string | null; guest_email: string | null;
+      total: string; payment_status: string; payment_method: string | null;
+      fulfillment_status: string; razorpay_order_id: string | null;
+    }>(
+      `SELECT order_number, customer_id, guest_email, total::text, payment_status,
+              payment_method, fulfillment_status, razorpay_order_id
+         FROM orders WHERE order_number = $1`,
+      [orderNumber.toUpperCase()],
+    );
+    if (!order) {
+      res.status(404).json({ error: { message: 'Order not found', code: 'NOT_FOUND' } });
+      return;
     }
+
+    const isOwner = req.customer && order.customer_id === req.customer.id;
+    const isGuest = email && order.guest_email
+      && order.guest_email.toLowerCase() === email.toLowerCase().trim();
+    if (!isOwner && !isGuest) {
+      res.status(403).json({ error: { message: 'Access denied', code: 'FORBIDDEN' } });
+      return;
+    }
+
+    if (order.payment_method !== 'razorpay' || !order.razorpay_order_id
+        || order.payment_status !== 'pending' || order.fulfillment_status === 'cancelled') {
+      res.status(409).json({
+        error: { message: 'This order is not awaiting payment.', code: 'ORDER_NOT_PAYABLE' },
+      });
+      return;
+    }
+
+    const keyId = process.env.RAZORPAY_KEY_ID;
+    if (!keyId) {
+      res.status(503).json({ error: { message: 'Online payment is not configured', code: 'NOT_CONFIGURED' } });
+      return;
+    }
+
+    res.json({
+      data: {
+        payment: {
+          method:            'razorpay',
+          key_id:            keyId,
+          razorpay_order_id: order.razorpay_order_id,
+          amount:            Math.round(parseFloat(order.total) * 100),
+          currency:          'INR',
+          name:              "Krishna's Bliss",
+          description:       `Order ${order.order_number}`,
+        },
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -764,7 +771,7 @@ router.get('/:orderNumber', optionalCustomerAuth, async (req: Request, res: Resp
          id, order_number, customer_id, guest_email, line_items,
          subtotal, discount_amount, coupon_code, shipping_amount, gst_amount, total,
          shipping_address, billing_gstin,
-         payment_status, fulfillment_status,
+         payment_status, payment_method, fulfillment_status,
          courier_name, tracking_number, tracking_url, fulfilled_at,
          exchange_eligible_until, policy_snapshot,
          created_at, updated_at

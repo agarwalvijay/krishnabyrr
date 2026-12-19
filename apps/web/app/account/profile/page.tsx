@@ -34,6 +34,8 @@ export default function ProfilePage() {
     setSavingProfile(true);
     try {
       await apiClient.put('/account/profile', { name: name.trim(), phone: phone || undefined });
+      // A changed number comes back unverified; refresh so the UI shows it.
+      await refreshCustomer().catch(() => {});
       setProfileSuccess(true);
       setTimeout(() => setProfileSuccess(false), 3000);
     } catch (err: unknown) {
@@ -42,7 +44,7 @@ export default function ProfilePage() {
     } finally {
       setSavingProfile(false);
     }
-  }, [name, phone]);
+  }, [name, phone, refreshCustomer]);
 
   const hasPassword = customer?.has_password === true;
 

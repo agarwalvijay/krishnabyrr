@@ -28,7 +28,11 @@ router.post('/phonepe/callback', async (req, res) => {
     const expectedHash   = crypto.createHash('sha256').update(base64Response + saltKey).digest('hex');
     const expectedVerify = `${expectedHash}###${saltIndex}`;
 
-    if (saltKey && xVerify !== expectedVerify) {
+    // Without a salt key there is nothing to verify against, so every callback
+    // is untrusted: refuse it rather than letting anyone mark orders paid.
+    const a = Buffer.from(xVerify);
+    const b = Buffer.from(expectedVerify);
+    if (!saltKey || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
       console.warn('[phonepe-callback] Signature mismatch — ignoring');
       res.status(200).json({ success: false, message: 'Signature mismatch' });
       return;

@@ -3,6 +3,7 @@ import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import pool from '../db/client';
 import { requireCustomerAuth } from '../middleware/auth';
+import { loginThrottle, TOO_MANY_LOGIN_ATTEMPTS } from '../services/rate-limit';
 import { createVerificationToken, createLoginToken, verifyToken } from '../services/otp';
 import { sendVerificationLink, sendLoginLink, sendPasswordChanged } from '../services/whatsapp';
 import { createPairing, markApproved, pollSession } from '../services/magic-session';
@@ -27,6 +28,36 @@ function isEmail(val: string): boolean {
 /** Strip non-digits and keep last 10 — our canonical phone format */
 function cleanPhone(raw: string): string {
   return raw.replace(/\D/g, '').slice(-10);
+}
+
+/**
+ * Attaches guest orders placed with this phone number to the customer and
+ * bumps their counters. Call it ONLY after the customer has proved they own
+ * the phone (WhatsApp login link, verification link or claim link): those are
+ * the only proofs of identity we have. Email addresses are never verified, so
+ * matching guest orders by email would hand a stranger's order history,
+ * addresses and phone number to whoever registers with that email first.
+ */
+async function linkGuestOrdersByPhone(customerId: string, phone: string): Promise<number> {
+  const { rows: linked } = await pool.query<{ total: string }>(
+    `UPDATE orders SET customer_id = $1, updated_at = NOW()
+      WHERE customer_id IS NULL
+        AND (guest_phone = $2 OR shipping_address->>'phone' = $2)
+      RETURNING total::text`,
+    [customerId, phone],
+  );
+  if (linked.length > 0) {
+    const sum = linked.reduce((s, r) => s + parseFloat(r.total), 0);
+    await pool.query(
+      `UPDATE customers
+          SET total_orders   = total_orders + $1,
+              lifetime_value = lifetime_value + $2,
+              updated_at     = NOW()
+        WHERE id = $3`,
+      [linked.length, sum, customerId],
+    );
+  }
+  return linked.length;
 }
 
 // ── POST /api/auth/register ───────────────────────────────────────────────────
@@ -95,28 +126,9 @@ router.post('/register', async (req, res, next) => {
       [normalEmail, name.trim(), password_hash, normalPhone],
     );
 
-    // Auto-link any guest orders placed with this email before registration.
-    // Also bump customers.total_orders / lifetime_value so the customer
-    // dashboard count matches the orders listing.
-    if (normalEmail) {
-      const { rows: linked } = await pool.query<{ total: string }>(
-        `UPDATE orders SET customer_id = $1, updated_at = NOW()
-         WHERE LOWER(guest_email) = $2 AND customer_id IS NULL
-         RETURNING total::text`,
-        [customer.id, normalEmail],
-      );
-      if (linked.length > 0) {
-        const sum = linked.reduce((s, r) => s + parseFloat(r.total), 0);
-        await pool.query(
-          `UPDATE customers
-             SET total_orders   = total_orders + $1,
-                 lifetime_value = lifetime_value + $2,
-                 updated_at     = NOW()
-           WHERE id = $3`,
-          [linked.length, sum, customer.id],
-        );
-      }
-    }
+    // Guest orders are NOT linked here by email: emails are unverified, so that
+    // would expose someone else's orders. They are linked by phone once the
+    // customer verifies it (see linkGuestOrdersByPhone).
 
     const token = jwt.sign(
       { id: customer.id, email: customer.email, name: customer.name, phone: customer.phone, sub: 'customer' },
@@ -159,8 +171,13 @@ router.post('/login', async (req, res, next) => {
     // Detect whether identifier is email or phone
     const trimmed    = identifier.trim();
     const byEmail    = isEmail(trimmed);
-    const byPhone    = !byEmail;
     const lookupVal  = byEmail ? trimmed.toLowerCase() : cleanPhone(trimmed);
+
+    const throttle = await loginThrottle('customer', lookupVal, req);
+    if (throttle.blocked) {
+      res.status(429).json(TOO_MANY_LOGIN_ATTEMPTS);
+      return;
+    }
 
     const { rows: [customer] } = await pool.query<{
       id: string; email: string | null; name: string; phone: string | null; password_hash: string | null; is_suspended: boolean;
@@ -177,9 +194,11 @@ router.post('/login', async (req, res, next) => {
     const passwordMatch = await bcrypt.compare(password, hashToCompare);
 
     if (!customer || !customer.password_hash || !passwordMatch) {
+      await throttle.fail();
       res.status(401).json({ error: { message: 'Invalid credentials', code: 'INVALID_CREDENTIALS' } });
       return;
     }
+    await throttle.succeed();
     if (customer.is_suspended) {
       res.status(403).json({ error: { message: 'This account has been suspended. Please contact us on WhatsApp.', code: 'ACCOUNT_SUSPENDED' } });
       return;
@@ -235,58 +254,36 @@ router.get('/me', requireCustomerAuth, async (req, res, next) => {
 });
 
 // ── POST /api/auth/link-order ─────────────────────────────────────────────────
+// Attaches a guest order to the logged-in customer. Requires a verified phone
+// that matches the order's phone: an order number plus an email is not proof
+// of ownership (order numbers are sequential, emails are never verified).
+// Returns { linked: false, reason: 'PHONE_NOT_VERIFIED' } before verification;
+// verifying the phone links the order automatically.
 
-router.post('/link-order', async (req, res, next) => {
+router.post('/link-order', requireCustomerAuth, async (req, res, next) => {
   try {
-    const { orderNumber, email } = req.body as { orderNumber?: string; email?: string };
-
-    if (!orderNumber || !email) {
-      res.status(400).json({ error: { message: 'orderNumber and email are required', code: 'VALIDATION_ERROR' } });
+    const { orderNumber } = req.body as { orderNumber?: string };
+    if (!orderNumber) {
+      res.status(400).json({ error: { message: 'orderNumber is required', code: 'VALIDATION_ERROR' } });
       return;
     }
 
-    const normalEmail = email.toLowerCase().trim();
-
-    const { rows: [customer] } = await pool.query<{ id: string }>(
-      'SELECT id FROM customers WHERE email = $1',
-      [normalEmail],
+    const { rows: [me] } = await pool.query<{ phone: string | null; phone_verified: boolean }>(
+      'SELECT phone, phone_verified FROM customers WHERE id = $1',
+      [req.customer!.id],
     );
-
-    if (!customer) {
-      res.status(404).json({ error: { message: 'Customer not found', code: 'NOT_FOUND' } });
+    if (!me?.phone || !me.phone_verified) {
+      res.json({ data: { linked: false, reason: 'PHONE_NOT_VERIFIED' } });
       return;
     }
 
-    const { rows: [order] } = await pool.query<{ id: string; total: string }>(
-      `SELECT id, total::text FROM orders
-       WHERE order_number = $1
-         AND customer_id IS NULL
-         AND LOWER(guest_email) = $2`,
-      [orderNumber.toUpperCase(), normalEmail],
+    await linkGuestOrdersByPhone(req.customer!.id, me.phone);
+
+    const { rows: [order] } = await pool.query<{ id: string }>(
+      'SELECT id FROM orders WHERE order_number = $1 AND customer_id = $2',
+      [orderNumber.toUpperCase(), req.customer!.id],
     );
-
-    if (!order) {
-      res.json({ data: { linked: false } });
-      return;
-    }
-
-    await pool.query(
-      `UPDATE orders SET customer_id = $1, updated_at = NOW() WHERE id = $2`,
-      [customer.id, order.id],
-    );
-
-    // Keep customers.total_orders + lifetime_value consistent with the linked
-    // order so admin Customers page reflects reality.
-    await pool.query(
-      `UPDATE customers
-         SET total_orders   = total_orders + 1,
-             lifetime_value = lifetime_value + $1,
-             updated_at     = NOW()
-       WHERE id = $2`,
-      [parseFloat(order.total), customer.id],
-    );
-
-    res.json({ data: { linked: true } });
+    res.json({ data: { linked: !!order } });
   } catch (err) {
     next(err);
   }
@@ -389,6 +386,11 @@ router.post('/claim-order', async (req, res, next) => {
     }
 
     await markClaimTokenUsed(token);
+
+    // The claim link proved ownership of this phone, so the customer's other
+    // guest orders placed with it belong to them too.
+    await linkGuestOrdersByPhone(customerId, claim.phone).catch((e) =>
+      console.error('[claim-order] linking guest orders failed:', e));
 
     const jwtToken = jwt.sign(
       { id: customerId, email: customerEmail, name: customerName, phone: customerPhone, sub: 'customer' },
@@ -568,6 +570,10 @@ router.post('/verify-login-link', async (req, res, next) => {
       return;
     }
 
+    // The link was delivered to this phone on WhatsApp, which proves ownership.
+    await linkGuestOrdersByPhone(customer.id, phone).catch((e) =>
+      console.error('[verify-login-link] linking guest orders failed:', e));
+
     const freshToken = jwt.sign(
       { id: customer.id, email: customer.email, name: customer.name, phone: customer.phone, sub: 'customer' },
       JWT_SECRET(),
@@ -666,8 +672,11 @@ router.post('/verify-phone', async (req, res, next) => {
       return;
     }
 
-    const jwt_ = await import('jsonwebtoken');
-    const freshToken = jwt_.default.sign(
+    // Phone ownership is now proven — attach the guest orders placed with it.
+    await linkGuestOrdersByPhone(customer.id, phone).catch((e) =>
+      console.error('[verify-phone] linking guest orders failed:', e));
+
+    const freshToken = jwt.sign(
       { id: customer.id, email: customer.email, name: customer.name, phone: customer.phone, sub: 'customer' },
       JWT_SECRET(),
       { expiresIn: JWT_EXPIRES },

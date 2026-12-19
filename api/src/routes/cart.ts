@@ -19,6 +19,7 @@ import {
 } from '../services/cart';
 import { validateCoupon } from '../services/coupon-engine';
 import { optionalCustomerAuth } from '../middleware/auth';
+import { clientIp, hit } from '../services/rate-limit';
 
 const router = Router();
 
@@ -376,6 +377,14 @@ router.post('/coupon', async (req: Request, res: Response, next: NextFunction) =
 
     if (!code || typeof code !== 'string') {
       return res.status(400).json({ error: { message: 'code is required', code: 'VALIDATION_ERROR' } });
+    }
+
+    // 20 coupon attempts per 10 minutes per IP, so private codes can't be
+    // brute-forced. Real shoppers never come close.
+    if (await hit(`coupon:ip:${clientIp(req)}`, 10 * 60) > 20) {
+      return res.status(429).json({
+        error: { message: 'Too many coupon attempts. Please wait a few minutes and try again.', code: 'RATE_LIMITED' },
+      });
     }
 
     const { ownerKey, sessionId, customerId } = getOwnerKey(req, res);
