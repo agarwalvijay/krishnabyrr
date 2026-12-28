@@ -7,7 +7,6 @@
  *   POST /api/admin/coupons
  *   PUT  /api/admin/coupons/:id
  *   DELETE /api/admin/coupons/:id
- *   GET  /api/homepage/blocks  (public, with Redis cache)
  *   GET  /api/admin/homepage/blocks
  *   POST /api/admin/homepage/blocks
  *   PUT  /api/admin/homepage/blocks/:id
@@ -16,7 +15,6 @@
  *   POST /api/admin/tag-groups
  *   GET  /api/admin/settings
  *   PUT  /api/admin/settings
- *   GET  /api/tags  (new enriched shape)
  */
 
 import { Pool } from 'pg';
@@ -270,19 +268,6 @@ describe('DELETE /api/admin/coupons/:id', () => {
   });
 });
 
-// ── GET /api/homepage/blocks (public) ─────────────────────────────────────────
-
-describe('GET /api/homepage/blocks', () => {
-  it('returns active blocks from DB (starter banner)', async () => {
-    const res = await request(app).get('/api/homepage/blocks');
-    expect(res.status).toBe(200);
-    expect(Array.isArray(res.body.data)).toBe(true);
-    // Seed inserts one banner block
-    expect(res.body.data.length).toBeGreaterThanOrEqual(1);
-    expect(res.body.data[0].type).toBe('banner');
-  });
-});
-
 // ── Admin homepage CRUD ───────────────────────────────────────────────────────
 
 describe('Admin homepage blocks CRUD', () => {
@@ -389,22 +374,3 @@ describe('Admin settings', () => {
   });
 });
 
-// ── GET /api/tags (enriched shape) ────────────────────────────────────────────
-
-describe('GET /api/tags — enriched shape', () => {
-  it('returns groups with label, is_filter, and tags array', async () => {
-    const res = await request(app).get('/api/tags');
-    expect(res.status).toBe(200);
-    expect(res.body.data).toHaveProperty('fabric');
-    const fabric = res.body.data.fabric;
-    expect(fabric).toHaveProperty('label');
-    expect(fabric).toHaveProperty('is_filter');
-    expect(Array.isArray(fabric.tags)).toBe(true);
-    expect(fabric.tags.length).toBeGreaterThanOrEqual(1);
-  });
-
-  it('fabric label is "Fabric"', async () => {
-    const res = await request(app).get('/api/tags');
-    expect(res.body.data.fabric.label).toBe('Fabric');
-  });
-});

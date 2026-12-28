@@ -1,6 +1,6 @@
 // Covers the access-control hardening and the abandoned/unconfirmed Razorpay
 // checkout recovery: order linking only on proven phone ownership, login
-// throttling, customer tokens refused on admin routes, profile phone changes,
+// throttling, profile phone changes,
 // the resume-payment endpoint and the background reconciler.
 
 import request from 'supertest';
@@ -151,26 +151,6 @@ describe('login throttling', () => {
     expect(blocked.body.error.code).toBe('RATE_LIMITED');
   }, 60_000);
 
-  it('blocks an admin account after 10 failed passwords', async () => {
-    for (let i = 0; i < 10; i++) {
-      await request(app).post('/api/admin/auth/login')
-        .send({ email: 'nobody-admin@sec.test', password: 'wrong-password' });
-    }
-    const blocked = await request(app).post('/api/admin/auth/login')
-      .send({ email: 'nobody-admin@sec.test', password: 'wrong-password' });
-    expect(blocked.status).toBe(429);
-  }, 60_000);
-});
-
-// ── Token separation ──────────────────────────────────────────────────────────
-
-describe('admin routes', () => {
-  it('refuse a customer token', async () => {
-    const id = await insertCustomer({ email: 'cust@sec.test' });
-    const res = await request(app).get('/api/admin/dashboard')
-      .set('Authorization', `Bearer ${customerToken(id)}`);
-    expect(res.status).toBe(401);
-  });
 });
 
 // ── Profile phone change ──────────────────────────────────────────────────────

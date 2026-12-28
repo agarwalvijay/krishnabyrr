@@ -9,6 +9,8 @@
     "db:migrate": "ts-node src/db/migrate.ts",
     "db:seed": "ts-node src/db/seed.ts",
     "test": "jest --runInBand --forceExit --testPathIgnorePatterns=src/db/migrations.test.ts",
+    "test:admin": "jest --runInBand --forceExit --testPathPattern \"\\.admin\\.test\\.ts$\"",
+    "test:storefront": "jest --runInBand --forceExit --testPathIgnorePatterns src/db/migrations.test.ts \"\\.admin\\.test\\.ts$\"",
     "test:migrations": "jest --runInBand --forceExit src/db/migrations.test.ts"
   },
   "dependencies": {

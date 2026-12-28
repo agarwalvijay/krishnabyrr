@@ -3,8 +3,9 @@
 #
 # Manual trigger only (workflow_dispatch). This is deliberate — pushing to
 # main must never deploy on its own; production changes are an explicit act.
-# Three jobs: Test (API suite) and Build (all workspaces) run side by side;
-# Deploy starts only when both succeed. It rsyncs the build to the GCP VM,
+# Jobs: Test · Admin, Test · Storefront (the API suites, each on its own
+# throwaway database) and Build (all workspaces) run side by side; Deploy
+# starts only when all of them succeed. It rsyncs the build to the GCP VM,
 # writes the API .env from GitHub Secrets, runs migrations, and reloads pm2.
 # A failing test means nothing reaches the server.
 #
@@ -62,12 +63,22 @@ concurrency:
 jobs:
 
   # ════════════════════════════════════════════════════════════════════════════
-  # Test — API suite against throwaway Postgres + Redis. Never touches prod.
+  # Test — the API suites, one job each, in parallel: admin (files named
+  # *.admin.test.ts) and storefront (every other test file). Each job gets its
+  # own throwaway Postgres + Redis, so they cannot interfere. Never touches prod.
   # ════════════════════════════════════════════════════════════════════════════
   test:
-    name: Test
+    name: Test · ${{ matrix.label }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false          # report both suites even if one fails
+      matrix:
+        include:
+          - label: Admin
+            script: test:admin
+          - label: Storefront
+            script: test:storefront
 
     services:
       postgres:
@@ -116,13 +127,13 @@ jobs:
           npx ts-node src/db/migrate.ts
           npx ts-node src/db/seed.ts
 
-      - name: Run API tests
+      - name: Run ${{ matrix.label }} tests
         working-directory: api
         env:
           DB_HOST: localhost
           DB_PORT: '5432'
           DB_USER: vijayagarwal
-        run: npm test
+        run: npm run ${{ matrix.script }}
 
   # ════════════════════════════════════════════════════════════════════════════
   # Build — every workspace, packed into one artifact for the Deploy job.
@@ -197,7 +208,8 @@ jobs:
           if-no-files-found: error
 
   # ════════════════════════════════════════════════════════════════════════════
-  # Deploy — ships the Build artifact to the VM. Runs only if Test and Build pass.
+  # Deploy — ships the Build artifact to the VM. Runs only if both test suites
+  # and Build pass.
   # ════════════════════════════════════════════════════════════════════════════
   deploy:
     name: Deploy
