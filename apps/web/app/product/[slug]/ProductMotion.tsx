@@ -27,13 +27,16 @@ interface Props {
 
 /**
  * Pan-and-zoom "motion" view built from the product's existing photos, in the
- * browser: no video file, nothing to store or encode. It plays only while it
- * is the gallery slide on screen.
+ * browser: no video file, nothing to store or encode. The gallery opens on it;
+ * it plays only while it is the slide on screen.
  */
 export default function ProductMotion({ images, productName }: Props) {
   const [active, setActive] = useState(0);
   const [paused, setPaused] = useState(false);
   const [hidden, setHidden] = useState(false);
+  // Photos are mounted (and so downloaded) one step ahead of the one showing,
+  // not all at once: this view is what the page opens on.
+  const [mounted, setMounted] = useState(Math.min(2, images.length));
   const layers = useRef<Array<HTMLDivElement | null>>([]);
   const anims  = useRef<Array<Animation | undefined>>([]);
   const reduceMotion = useRef(false);
@@ -53,6 +56,10 @@ export default function ProductMotion({ images, productName }: Props) {
     const t = setTimeout(() => setActive(i => (i + 1) % images.length), HOLD_MS);
     return () => clearTimeout(t);
   }, [active, stopped, images.length]);
+
+  useEffect(() => {
+    setMounted(n => Math.max(n, Math.min(active + 2, images.length)));
+  }, [active, images.length]);
 
   // Start the camera move on the photo that just became active. The outgoing
   // photo's move is left running through the crossfade, so motion never stops.
@@ -84,7 +91,7 @@ export default function ProductMotion({ images, productName }: Props) {
       className="absolute inset-0 w-full h-full overflow-hidden cursor-pointer"
       aria-label={paused ? 'Play motion view' : 'Pause motion view'}
     >
-      {images.map((img, i) => (
+      {images.slice(0, mounted).map((img, i) => (
         <div
           key={img.id}
           className="absolute inset-0"
@@ -103,6 +110,7 @@ export default function ProductMotion({ images, productName }: Props) {
               src={imageUrl(img.gcs_path)}
               alt={img.alt_text ?? `${productName} ${i + 1}`}
               fill
+              priority={i === 0}
               sizes="(max-width: 1024px) 100vw, 50vw"
               className="object-cover"
             />

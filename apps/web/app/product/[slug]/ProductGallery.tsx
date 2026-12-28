@@ -45,21 +45,26 @@ function VideoModal({ videoUrl, onClose }: { videoUrl: string; onClose: () => vo
   );
 }
 
+/** selectedIdx value for the motion slide. */
+const MOTION = -1;
+
 export default function ProductGallery({ images, productName, videoUrl }: Props) {
-  const [selectedIdx, setSelectedIdx] = useState(0);
+  // With two or more photos, the gallery opens on a pan-and-zoom "motion"
+  // slide (MOTION), followed by the photos (0 … n-1).
+  const hasMotion = images.length > 1;
+  const [selectedIdx, setSelectedIdx] = useState(hasMotion ? MOTION : 0);
   const [videoOpen, setVideoOpen]     = useState(false);
   const touchStartX = useRef<number | null>(null);
 
-  // With two or more photos, a pan-and-zoom "motion" slide follows them, at
-  // index images.length.
-  const hasMotion   = images.length > 1;
-  const slideCount  = images.length + (hasMotion ? 1 : 0);
-  const motionIdx   = images.length;
-  const showMotion  = hasMotion && selectedIdx === motionIdx;
-  const selected    = images[selectedIdx];
+  const showMotion = hasMotion && selectedIdx === MOTION;
+  const selected   = showMotion ? undefined : images[selectedIdx];
+  const last       = images.length - 1;
 
-  const goNext = () => setSelectedIdx(i => (i + 1) % slideCount);
-  const goPrev = () => setSelectedIdx(i => (i - 1 + slideCount) % slideCount);
+  // Slide order: [MOTION], 0, 1, … last, then around again.
+  const goNext = () => setSelectedIdx(i =>
+    i === MOTION ? 0 : i < last ? i + 1 : hasMotion ? MOTION : 0);
+  const goPrev = () => setSelectedIdx(i =>
+    i === MOTION ? last : i > 0 ? i - 1 : hasMotion ? MOTION : last);
 
   const handleTouchStart = (e: React.TouchEvent) => {
     touchStartX.current = e.touches[0].clientX;
@@ -132,19 +137,9 @@ export default function ProductGallery({ images, productName, videoUrl }: Props)
         {/* Mobile dot indicators */}
         {images.length > 1 && (
           <div className="absolute bottom-3 left-0 right-0 flex justify-center gap-1.5 md:hidden">
-            {images.map((_, i) => (
-              <button
-                key={i}
-                onClick={() => setSelectedIdx(i)}
-                className={`w-1.5 h-1.5 rounded-full transition-colors ${
-                  i === selectedIdx ? 'bg-white' : 'bg-white/40'
-                }`}
-                aria-label={`Image ${i + 1}`}
-              />
-            ))}
             {hasMotion && (
               <button
-                onClick={() => setSelectedIdx(motionIdx)}
+                onClick={() => setSelectedIdx(MOTION)}
                 className="flex items-center"
                 aria-label="Motion view"
               >
@@ -155,6 +150,16 @@ export default function ProductGallery({ images, productName, videoUrl }: Props)
                 </svg>
               </button>
             )}
+            {images.map((_, i) => (
+              <button
+                key={i}
+                onClick={() => setSelectedIdx(i)}
+                className={`w-1.5 h-1.5 rounded-full transition-colors ${
+                  i === selectedIdx ? 'bg-white' : 'bg-white/40'
+                }`}
+                aria-label={`Image ${i + 1}`}
+              />
+            ))}
           </div>
         )}
       </div>
@@ -165,29 +170,10 @@ export default function ProductGallery({ images, productName, videoUrl }: Props)
           so this row is desktop-only. */}
       {images.length > 1 && (
         <div className="hidden md:flex gap-2 mt-3 overflow-x-auto pb-1 scroll-smooth">
-          {images.map((img, i) => (
-            <button
-              key={img.id}
-              onClick={() => setSelectedIdx(i)}
-              className={`relative w-[72px] h-[72px] rounded-lg overflow-hidden flex-shrink-0 border-2 transition-colors ${
-                i === selectedIdx ? 'border-kb-gold' : 'border-transparent hover:border-gray-200'
-              }`}
-              aria-label={`View image ${i + 1}`}
-            >
-              <Image
-                src={imageUrl(img.gcs_path, 'tile')}
-                alt={img.alt_text ?? `${productName} ${i + 1}`}
-                fill
-                sizes="72px"
-                className="object-cover"
-              />
-            </button>
-          ))}
-
           {/* Motion view thumbnail */}
           {hasMotion && (
             <button
-              onClick={() => setSelectedIdx(motionIdx)}
+              onClick={() => setSelectedIdx(MOTION)}
               className={`relative w-[72px] h-[72px] rounded-lg overflow-hidden flex-shrink-0 border-2 transition-colors ${
                 showMotion ? 'border-kb-gold' : 'border-transparent hover:border-gray-200'
               }`}
@@ -208,6 +194,25 @@ export default function ProductGallery({ images, productName, videoUrl }: Props)
               </span>
             </button>
           )}
+
+          {images.map((img, i) => (
+            <button
+              key={img.id}
+              onClick={() => setSelectedIdx(i)}
+              className={`relative w-[72px] h-[72px] rounded-lg overflow-hidden flex-shrink-0 border-2 transition-colors ${
+                i === selectedIdx ? 'border-kb-gold' : 'border-transparent hover:border-gray-200'
+              }`}
+              aria-label={`View image ${i + 1}`}
+            >
+              <Image
+                src={imageUrl(img.gcs_path, 'tile')}
+                alt={img.alt_text ?? `${productName} ${i + 1}`}
+                fill
+                sizes="72px"
+                className="object-cover"
+              />
+            </button>
+          ))}
 
           {/* Video thumbnail */}
           {videoUrl && (
