@@ -107,6 +107,7 @@ export interface PublicSettings {
   motion_zoom_pct?: number;
   motion_seconds?: number;
   motion_speedup?: string;
+  motion_single_hold?: number;
 }
 
 export interface CartItem {

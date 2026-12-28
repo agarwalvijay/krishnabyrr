@@ -6,7 +6,7 @@ import ProductMotion from '../product/[slug]/ProductMotion';
 /**
  * Bare motion view for Admin → Settings → Product Motion, which shows it in an
  * iframe while the settings are being tuned (before they are saved).
- * Query: slug, zoom, seconds, speedup. Values are clamped like saved settings,
+ * Query: slug, zoom, seconds, speedup, hold. Values are clamped like saved settings,
  * and it only shows a product the storefront already shows publicly.
  */
 
@@ -27,6 +27,7 @@ export default async function MotionPreviewPage({ searchParams }: { searchParams
     motion_zoom_pct: one(searchParams.zoom),
     motion_seconds:  one(searchParams.seconds),
     motion_speedup:  one(searchParams.speedup),
+    motion_single_hold: one(searchParams.hold),
   });
 
   const product = /^[a-z0-9-]{1,200}$/.test(slug)

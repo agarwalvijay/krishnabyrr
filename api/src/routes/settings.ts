@@ -23,6 +23,7 @@ const PUBLIC_KEYS = [
   'motion_zoom_pct',
   'motion_seconds',
   'motion_speedup',
+  'motion_single_hold',
 ] as const;
 
 router.get('/public', async (_req, res, next) => {

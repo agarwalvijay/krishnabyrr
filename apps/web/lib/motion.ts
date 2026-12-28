@@ -4,28 +4,33 @@
  * part of the server-rendered HTML and the motion starts at first paint.
  */
 
-export type Speedup = 'none' | 'subtle' | 'strong';
+export type Speedup = 'none' | 'gentle' | 'moderate' | 'strong' | 'dramatic';
+export const SPEEDUPS: Speedup[] = ['none', 'gentle', 'moderate', 'strong', 'dramatic'];
 
 export interface MotionSettings {
   enabled: boolean;
-  /** How far each photo zooms in, as % of its size (10–40). */
+  /** How far each photo zooms in, as % of its size (10–60). */
   zoomPct: number;
   /** Seconds each photo is the main one (3–8). */
   seconds: number;
   /** How much the zoom speeds up as it gets close to the fabric. */
   speedup: Speedup;
+  /** Single photo: seconds it stays still at its closest and widest points (0–5). */
+  singleHoldSec: number;
 }
 
 export const MOTION_DEFAULTS: MotionSettings = {
   enabled: true,
   zoomPct: 25,
   seconds: 4.5,
-  speedup: 'subtle',
+  speedup: 'gentle',
+  singleHoldSec: 2,
 };
 
 export const MOTION_LIMITS = {
-  zoomPct: { min: 10, max: 40 },
+  zoomPct: { min: 10, max: 60 },
   seconds: { min: 3, max: 8 },
+  singleHoldSec: { min: 0, max: 5 },
 } as const;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -37,12 +42,16 @@ export function parseMotionSettings(s: Record<string, unknown> | null | undefine
     return Number.isFinite(n) ? n : fallback;
   };
   const enabled = s?.motion_enabled;
-  const speedup = s?.motion_speedup;
+  // 'subtle' and 'strong' were the two levels before there were five.
+  const raw = s?.motion_speedup === 'subtle' ? 'gentle' : s?.motion_speedup;
+  const speedup = SPEEDUPS.find(v => v === raw);
   return {
     enabled: enabled === undefined || enabled === null ? MOTION_DEFAULTS.enabled : enabled === true || enabled === 'true',
     zoomPct: clamp(num(s?.motion_zoom_pct, MOTION_DEFAULTS.zoomPct), MOTION_LIMITS.zoomPct.min, MOTION_LIMITS.zoomPct.max),
     seconds: clamp(num(s?.motion_seconds, MOTION_DEFAULTS.seconds), MOTION_LIMITS.seconds.min, MOTION_LIMITS.seconds.max),
-    speedup: speedup === 'none' || speedup === 'subtle' || speedup === 'strong' ? speedup : MOTION_DEFAULTS.speedup,
+    speedup: speedup ?? MOTION_DEFAULTS.speedup,
+    singleHoldSec: clamp(num(s?.motion_single_hold, MOTION_DEFAULTS.singleHoldSec),
+      MOTION_LIMITS.singleHoldSec.min, MOTION_LIMITS.singleHoldSec.max),
   };
 }
 
@@ -51,14 +60,17 @@ export function parseMotionSettings(s: Record<string, unknown> | null | undefine
 type Bezier = [number, number, number, number];
 
 /**
- * Several photos: each push-in accelerates toward the end (the next photo
- * fades in over it while it is still moving). End speed vs start speed:
- * none 1×, subtle ~2×, strong ~5×.
+ * Several photos: each push-in accelerates toward the full zoom depth. With
+ * control points at x 0.3 and 0.7, start speed is y1/0.3 and end speed
+ * (1 − y2)/0.3. Measured end vs start: none 1×, gentle ~2×, moderate ~3.5×,
+ * strong ~6×, dramatic ~12×.
  */
 const ACCELERATE: Record<Speedup, Bezier> = {
-  none:   [0, 0, 1, 1],
-  subtle: [0.3, 0.21, 0.7, 0.55],
-  strong: [0.3, 0.12, 0.7, 0.34],
+  none:     [0, 0, 1, 1],
+  gentle:   [0.3, 0.21,  0.7, 0.55],
+  moderate: [0.3, 0.15,  0.7, 0.40],
+  strong:   [0.3, 0.105, 0.7, 0.25],
+  dramatic: [0.3, 0.06,  0.7, 0.13],
 };
 
 /**
@@ -66,9 +78,11 @@ const ACCELERATE: Record<Speedup, Bezier> = {
  * the closest point: its speed peaks late (close to the fabric), then stops.
  */
 const PUSH_IN_TO_REST: Record<Speedup, Bezier> = {
-  none:   [0.42, 0, 0.58, 1],
-  subtle: [0.55, 0, 0.75, 1],
-  strong: [0.7, 0, 0.85, 1],
+  none:     [0.42, 0, 0.58, 1],
+  gentle:   [0.52, 0, 0.72, 1],
+  moderate: [0.62, 0, 0.80, 1],
+  strong:   [0.70, 0, 0.86, 1],
+  dramatic: [0.78, 0, 0.92, 1],
 };
 
 /** Progress (0–1) at time fraction x (0–1) of a CSS cubic-bezier. */
@@ -142,21 +156,25 @@ export interface MotionPlan {
  * the photos between are dropped instantly while the last one covers them.
  * Each photo's push-in runs from the start of its fade-in until it is covered:
  * eased up to the full zoom depth as it starts fading out, then at its final
- * speed. One photo instead zooms in (to rest) and back out, on repeat.
+ * speed. One photo instead zooms in (to rest), holds, zooms back out and
+ * holds, on repeat.
  */
 export function motionPlan(n: number, m: MotionSettings): MotionPlan {
-  const id = `kbm${n}z${Math.round(m.zoomPct)}s${Math.round(m.seconds * 10)}${m.speedup}`;
+  const id = `kbm${n}z${Math.round(m.zoomPct)}s${Math.round(m.seconds * 10)}${m.speedup}` +
+    (n === 1 ? `h${Math.round(m.singleHoldSec * 10)}` : '');
   const reduced = `@media (prefers-reduced-motion: reduce){[class*="${id}-t"]{animation:none!important}}`;
 
   if (n === 1) {
     const [from, to] = moveFor(0, m.zoomPct);
-    const inMs = m.seconds * 1500, outMs = m.seconds * 1000, T = inMs + outMs;
-    const inPct = ((inMs / T) * 100).toFixed(3);
+    // Zoom in (to rest), hold, zoom back out, hold; on repeat.
+    const inMs = m.seconds * 1500, outMs = m.seconds * 1000, hold = m.singleHoldSec * 1000;
+    const T = inMs + hold + outMs + hold;
+    const p = (ms: number) => `${((ms / T) * 100).toFixed(3)}%`;
     const css =
       `@keyframes ${id}t0{` +
         `0%{transform:${tf(from)};animation-timing-function:${bezierCss(PUSH_IN_TO_REST[m.speedup])}}` +
-        `${inPct}%{transform:${tf(to)};animation-timing-function:cubic-bezier(0.42,0,0.58,1)}` +
-        `100%{transform:${tf(from)}}}` +
+        `${p(inMs)},${p(inMs + hold)}{transform:${tf(to)};animation-timing-function:cubic-bezier(0.42,0,0.58,1)}` +
+        `${p(inMs + hold + outMs)},100%{transform:${tf(from)}}}` +
       `.${id}-t0{animation:${id}t0 ${Math.round(T)}ms infinite}` + reduced;
     return { css, fadeClass: () => '', moveClass: () => `${id}-t0` };
   }
