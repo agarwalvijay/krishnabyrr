@@ -3,8 +3,10 @@
 #
 # Manual trigger only (workflow_dispatch). This is deliberate — pushing to
 # main must never deploy on its own; production changes are an explicit act.
-# Runs the API test suite, builds all workspaces in CI, rsyncs artifacts to the GCP VM, writes the
-# API .env from GitHub Secrets, runs migrations, and reloads pm2.
+# Three jobs: Test (API suite) and Build (all workspaces) run side by side;
+# Deploy starts only when both succeed. It rsyncs the build to the GCP VM,
+# writes the API .env from GitHub Secrets, runs migrations, and reloads pm2.
+# A failing test means nothing reaches the server.
 #
 # ── Required GitHub Secrets ───────────────────────────────────────────────────
 #
@@ -58,12 +60,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: Build & Deploy
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
 
-    # Throwaway Postgres + Redis for the API test suite (step 4b). Never prod.
+  # ════════════════════════════════════════════════════════════════════════════
+  # Test — API suite against throwaway Postgres + Redis. Never touches prod.
+  # ════════════════════════════════════════════════════════════════════════════
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
     services:
       postgres:
         image: postgres:15-alpine
@@ -83,30 +88,24 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
 
     steps:
-
-      # ── 1. Source ─────────────────────────────────────────────────────────────
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      # ── 2. Node ───────────────────────────────────────────────────────────────
       - name: Setup Node.js 20
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '20'
           cache: 'npm'
 
-      # ── 3. Install ────────────────────────────────────────────────────────────
       - name: Install dependencies
         run: npm ci --workspaces --include-workspace-root
 
-      # ── 4. Build ──────────────────────────────────────────────────────────────
       - name: Build shared package
         run: npm run build -w packages/shared
 
-      # ── 4b. Test ── a failing test stops the deploy before anything ships ──
-      # Runs against the service containers above. DATABASE_URL is deliberately
-      # unset so the API's pool uses DB_* and the test database.
-      - name: Test API
+      # DATABASE_URL is deliberately unset so the API's pool uses DB_* and the
+      # test database.
+      - name: Migrate and seed test database
         working-directory: api
         env:
           DB_HOST: localhost
@@ -116,7 +115,38 @@ jobs:
         run: |
           npx ts-node src/db/migrate.ts
           npx ts-node src/db/seed.ts
-          npm test
+
+      - name: Run API tests
+        working-directory: api
+        env:
+          DB_HOST: localhost
+          DB_PORT: '5432'
+          DB_USER: vijayagarwal
+        run: npm test
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # Build — every workspace, packed into one artifact for the Deploy job.
+  # ════════════════════════════════════════════════════════════════════════════
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --workspaces --include-workspace-root
+
+      - name: Build shared package
+        run: npm run build -w packages/shared
 
       - name: Build API
         run: npm run build -w api
@@ -130,7 +160,6 @@ jobs:
           # Baked into the client bundle — must be the public hostname.
           NEXT_PUBLIC_API_ORIGIN: ${{ secrets.APP_URL }}
 
-      # ── 5. Prepare artifacts ──────────────────────────────────────────────────
       - name: Prepare standalone bundle and migrations
         run: |
           # Next.js standalone doesn't auto-copy static assets
@@ -148,7 +177,46 @@ jobs:
           rm -rf api/dist/db/migrations
           cp -r api/src/db/migrations api/dist/db/migrations
 
-      # ── 6. SSH ────────────────────────────────────────────────────────────────
+      # One tarball, so symlinks and file modes inside the Next.js standalone
+      # bundle survive the hop between jobs (artifacts alone don't keep them).
+      - name: Pack deploy bundle
+        run: |
+          tar -czf deploy-bundle.tgz \
+            package.json package-lock.json deploy scripts \
+            packages/shared/dist \
+            api/package.json api/dist \
+            apps/web/.next/standalone \
+            apps/admin/dist
+
+      - name: Upload deploy bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: deploy-bundle
+          path: deploy-bundle.tgz
+          retention-days: 7
+          if-no-files-found: error
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # Deploy — ships the Build artifact to the VM. Runs only if Test and Build pass.
+  # ════════════════════════════════════════════════════════════════════════════
+  deploy:
+    name: Deploy
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+
+      # ── 1. Artifact ───────────────────────────────────────────────────────────
+      - name: Download deploy bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: deploy-bundle
+
+      - name: Unpack deploy bundle
+        run: tar -xzf deploy-bundle.tgz && rm deploy-bundle.tgz
+
+      # ── 2. SSH ────────────────────────────────────────────────────────────────
       - name: Configure SSH
         run: |
           mkdir -p ~/.ssh
@@ -159,7 +227,7 @@ jobs:
           ssh-keyscan -H "$(echo '${{ secrets.GCP_HOST }}' | cut -d@ -f2)" \
             >> ~/.ssh/known_hosts 2>/dev/null
 
-      # ── 7. Write api/.env on server ───────────────────────────────────────────
+      # ── 3. Write api/.env on server ───────────────────────────────────────────
       # All secrets pass through env vars (GitHub masks them in logs).
       # base64 round-trip handles multi-line values safely (FIREBASE_PRIVATE_KEY).
       - name: Write API .env on server
@@ -220,7 +288,7 @@ jobs:
             "base64 -d > ~/krishnabyrr/api/.env" \
             < /tmp/api_env_b64
 
-      # ── 8. Prepare remote directories ─────────────────────────────────────────
+      # ── 4. Prepare remote directories ─────────────────────────────────────────
       - name: Prepare remote directories
         run: |
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no "${{ secrets.GCP_HOST }}" bash <<'ENDSSH'
@@ -235,7 +303,7 @@ jobs:
             rm -rf ~/krishnabyrr/apps/web/.next/server/app
           ENDSSH
 
-      # ── 9. Rsync artifacts to server ──────────────────────────────────────────
+      # ── 5. Rsync artifacts to server ──────────────────────────────────────────
       - name: Push artifacts to server
         run: |
           SSH="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no"
@@ -276,7 +344,7 @@ jobs:
           rsync -az --no-owner --no-group -e "$SSH" \
             apps/admin/dist/ "${HOST}:~/krishnabyrr/apps/admin/dist/"
 
-      # ── 10. Install API deps, run migrations, reload pm2 ─────────────────────
+      # ── 6. Install API deps, run migrations, reload pm2 ─────────────────────
       # REVALIDATE_SECRET is read from api/.env (already on server) and exported
       # so pm2 picks it up via the process.env spread in ecosystem.config.js.
       - name: Install, migrate and reload
@@ -306,7 +374,7 @@ jobs:
             pm2 list
           ENDSSH
 
-      # ── 11. Warm ISR cache (opt-in via workflow_dispatch input) ───────────────
+      # ── 7. Warm ISR cache (opt-in via workflow_dispatch input) ───────────────
       # Skipped by default since image processing happens at upload, so cold
       # SSR is now ~1s — acceptable for the first visitor. Enable when you
       # want the smoke test or after schema/template changes that need
