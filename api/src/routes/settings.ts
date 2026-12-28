@@ -24,6 +24,7 @@ const PUBLIC_KEYS = [
   'motion_seconds',
   'motion_speedup',
   'motion_single_hold',
+  'motion_multi_hold',
   'motion_once_multi',
   'motion_once_single',
 ] as const;

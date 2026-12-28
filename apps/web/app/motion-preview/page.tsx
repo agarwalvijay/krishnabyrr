@@ -6,7 +6,7 @@ import ProductMotion from '../product/[slug]/ProductMotion';
 /**
  * Bare motion view for Admin → Settings → Product Motion, which shows it in an
  * iframe while the settings are being tuned (before they are saved).
- * Query: slug, zoom, seconds, speedup, hold, once_multi, once_single. Values
+ * Query: slug, zoom, seconds, speedup, hold, hold_multi, once_multi, once_single. Values
  * are clamped like saved settings, and it only shows a product the storefront
  * already shows publicly.
  * compare=zoom|seconds|speedup shows the options for one setting side by side,
@@ -28,7 +28,7 @@ type Variant = { label: string; settings: MotionSettings };
 function variants(compare: string | undefined, base: MotionSettings): Variant[] | null {
   switch (compare) {
     case 'zoom':
-      return [20, 40, 60].map(z => ({ label: `Zoom ${z}%`, settings: { ...base, zoomPct: z } }));
+      return [25, 50, 100, 150].map(z => ({ label: `Zoom ${z}%`, settings: { ...base, zoomPct: z } }));
     case 'seconds':
       return [2, 4, 6, 9, 12].map(s => ({ label: `${s} s per photo`, settings: { ...base, seconds: s } }));
     case 'speedup':
@@ -46,6 +46,7 @@ export default async function MotionPreviewPage({ searchParams }: { searchParams
     motion_seconds:  one(searchParams.seconds),
     motion_speedup:  one(searchParams.speedup),
     motion_single_hold: one(searchParams.hold),
+    motion_multi_hold:  one(searchParams.hold_multi),
     motion_once_multi:  one(searchParams.once_multi),
     motion_once_single: one(searchParams.once_single),
   });

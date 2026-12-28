@@ -234,12 +234,13 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
   const [speedup, setSpeedup] = useState<Speedup>(
     SPEEDUP_OPTIONS.find((o) => o.id === savedSpeedup)?.id ?? 'gentle');
   const [singleHold, setSingleHold] = useState(Number(settings.motion_single_hold ?? 2));
+  const [multiHold, setMultiHold] = useState(Number(settings.motion_multi_hold ?? 0));
   const [onceMulti, setOnceMulti] = useState(Boolean(settings.motion_once_multi));
   const [onceSingle, setOnceSingle] = useState(Boolean(settings.motion_once_single));
   const [previewSlug, setPreviewSlug] = useState('');
 
   // Products to preview with: active ones, most photos first.
-  const { data: products } = useQuery<PreviewProduct[]>({
+  const { data: products, isError: productsError } = useQuery<PreviewProduct[]>({
     queryKey: ['motion-preview-products'],
     queryFn: () => api.get('/admin/products', { params: { limit: 100, status: 'active' } })
       .then((r) => (r.data.data as PreviewProduct[])
@@ -259,12 +260,12 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
     }, 400);
     return () => clearTimeout(t);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewSlug, zoomPct, seconds, speedup, singleHold, onceMulti, onceSingle]);
+  }, [previewSlug, zoomPct, seconds, speedup, singleHold, multiHold, onceMulti, onceSingle]);
 
   function previewUrl(compare?: 'zoom' | 'seconds' | 'speedup') {
     const q = new URLSearchParams({
       slug: previewSlug, zoom: String(zoomPct), seconds: String(seconds), speedup, hold: String(singleHold),
-      once_multi: String(onceMulti), once_single: String(onceSingle),
+      hold_multi: String(multiHold), once_multi: String(onceMulti), once_single: String(onceSingle),
     });
     if (compare) q.set('compare', compare);
     return `${STOREFRONT_ORIGIN}/motion-preview?${q}`;
@@ -276,7 +277,9 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
       className="inline-block mt-1 text-xs font-medium text-kb-teal hover:underline">
       Compare side by side ↗
     </a>
-  ) : null;
+  ) : (
+    <span className="inline-block mt-1 text-xs text-kb-muted">Compare side by side: pick a preview product first</span>
+  );
 
   const saveMutation = useMutation({
     mutationFn: async (data: Record<string, unknown>) => {
@@ -311,9 +314,9 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
         </label>
 
         <fieldset disabled={!enabled} className="space-y-6 disabled:opacity-50">
-          <Field label={`Zoom depth: ${zoomPct}%`} hint="How close it gets to the fabric. Higher shows more weave and print detail.">
+          <Field label={`Zoom depth: ${zoomPct}%`} hint="How close it gets to the fabric: 100% ends twice as close, 150% two and a half times. Very deep zoom can look soft if the photos are small.">
             <input
-              type="range" min={10} max={60} step={1}
+              type="range" min={10} max={150} step={5}
               value={zoomPct}
               onChange={(e) => setZoomPct(Number(e.target.value))}
               className="w-full accent-kb-teal"
@@ -350,6 +353,19 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
               ))}
             </div>
             {compareLink('speedup')}
+          </Field>
+
+          <Field
+            label={`Several photos — pause at widest and closest: ${multiHold.toFixed(1)} s`}
+            hint="For products with two or more photos: how long each stays still as it appears, and again once it has zoomed in, before the next photo fades in. 0 keeps it moving."
+          >
+            <input
+              type="range" min={0} max={5} step={0.5}
+              value={multiHold}
+              onChange={(e) => setMultiHold(Number(e.target.value))}
+              className="w-full accent-kb-teal"
+            />
+            <div className="flex justify-between text-xs text-kb-muted"><span>No pause</span><span>5 s</span></div>
           </Field>
 
           <Field
@@ -391,6 +407,7 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
             motion_seconds: seconds,
             motion_speedup: speedup,
             motion_single_hold: singleHold,
+            motion_multi_hold: multiHold,
             motion_once_multi: onceMulti,
             motion_once_single: onceSingle,
           })}
@@ -408,6 +425,7 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
             onChange={(e) => setPreviewSlug(e.target.value)}
             className={`${inputCls} mb-3`}
           >
+            {products?.length === 0 && <option value="">No active products with photos</option>}
             {(products ?? []).map((p) => (
               <option key={p.slug} value={p.slug}>
                 {p.name} ({p.image_count} photo{p.image_count === 1 ? '' : 's'})
@@ -418,10 +436,29 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
             {previewSrc ? (
               <iframe key={previewSrc} src={previewSrc} title="Motion preview" className="absolute inset-0 w-full h-full" />
             ) : (
-              <p className="absolute inset-0 flex items-center justify-center text-xs text-kb-muted">Loading…</p>
+              <p className="absolute inset-0 flex items-center justify-center text-xs text-kb-muted px-4 text-center">
+                {productsError ? 'Could not load products to preview with.'
+                  : products?.length === 0 ? 'No active products with photos to preview with.' : 'Loading…'}
+              </p>
             )}
           </div>
         </Field>
+        {(
+          <div className="mt-4 rounded-xl border border-gray-200 p-3">
+            <p className="text-sm font-medium text-kb-charcoal">Compare side by side</p>
+            <p className="text-xs text-kb-muted mb-2">Opens a new tab with every option of one setting playing next to each other, using this product and your other settings.</p>
+            <div className="grid grid-cols-3 gap-2">
+              {([['zoom', 'Zoom'], ['seconds', 'Time'], ['speedup', 'Speed-up']] as const).map(([what, label]) => previewSlug ? (
+                <a key={what} href={previewUrl(what)} target="_blank" rel="noopener noreferrer"
+                  className="rounded-lg border border-kb-teal px-2 py-1.5 text-center text-sm font-medium text-kb-teal hover:bg-kb-teal/5">
+                  {label} ↗
+                </a>
+              ) : (
+                <span key={what} className="rounded-lg border border-gray-200 px-2 py-1.5 text-center text-sm text-kb-muted">{label}</span>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

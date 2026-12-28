@@ -9,7 +9,7 @@ export const SPEEDUPS: Speedup[] = ['none', 'gentle', 'moderate', 'strong', 'dra
 
 export interface MotionSettings {
   enabled: boolean;
-  /** How far each photo zooms in, as % of its size (10–60). */
+  /** How far each photo zooms in, as % of its size (10–150). */
   zoomPct: number;
   /** Seconds each photo is the main one (2–12). */
   seconds: number;
@@ -17,6 +17,8 @@ export interface MotionSettings {
   speedup: Speedup;
   /** Single photo: seconds it stays still at its closest and widest points (0–5). */
   singleHoldSec: number;
+  /** Several photos: seconds each stays still at its widest (as it fades in) and closest (before the next) (0–5). */
+  multiHoldSec: number;
   /** Play the cycle once, then stay on the last frame: products with several photos. */
   onceMulti: boolean;
   /** The same for products with a single photo. */
@@ -29,6 +31,7 @@ export const MOTION_DEFAULTS: MotionSettings = {
   seconds: 4.5,
   speedup: 'gentle',
   singleHoldSec: 2,
+  multiHoldSec: 0,
   onceMulti: false,
   onceSingle: false,
 };
@@ -39,9 +42,10 @@ export const SPEEDUP_LABELS: Record<Speedup, string> = {
 };
 
 export const MOTION_LIMITS = {
-  zoomPct: { min: 10, max: 60 },
+  zoomPct: { min: 10, max: 150 },
   seconds: { min: 2, max: 12 },
   singleHoldSec: { min: 0, max: 5 },
+  multiHoldSec: { min: 0, max: 5 },
 } as const;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -65,6 +69,8 @@ export function parseMotionSettings(s: Record<string, unknown> | null | undefine
     speedup: speedup ?? MOTION_DEFAULTS.speedup,
     singleHoldSec: clamp(num(s?.motion_single_hold, MOTION_DEFAULTS.singleHoldSec),
       MOTION_LIMITS.singleHoldSec.min, MOTION_LIMITS.singleHoldSec.max),
+    multiHoldSec: clamp(num(s?.motion_multi_hold, MOTION_DEFAULTS.multiHoldSec),
+      MOTION_LIMITS.multiHoldSec.min, MOTION_LIMITS.multiHoldSec.max),
     onceMulti: bool(s?.motion_once_multi, MOTION_DEFAULTS.onceMulti),
     onceSingle: bool(s?.motion_once_single, MOTION_DEFAULTS.onceSingle),
   };
@@ -168,7 +174,7 @@ export interface MotionPlan {
 export function motionPlan(n: number, m: MotionSettings): MotionPlan {
   const once = n === 1 ? m.onceSingle : m.onceMulti;
   const id = `kbm${n}z${Math.round(m.zoomPct)}s${Math.round(m.seconds * 10)}${m.speedup}` +
-    (n === 1 ? `h${Math.round(m.singleHoldSec * 10)}` : '') + (once ? 'x1' : '');
+    `h${Math.round((n === 1 ? m.singleHoldSec : m.multiHoldSec) * 10)}` + (once ? 'x1' : '');
   // Once: play one cycle, then hold its last frame.
   const repeat = once ? '1 forwards' : 'infinite';
   const reduced = `@media (prefers-reduced-motion: reduce){[class*="${id}-t"]{animation:none!important}}`;
@@ -193,27 +199,34 @@ export function motionPlan(n: number, m: MotionSettings): MotionPlan {
     return { css, fadeClass: () => '', moveClass: () => `${id}-t0` };
   }
 
-  const slot = m.seconds * 1000;
+  const slot = m.seconds * 1000;             // the push-in itself
+  const hold = m.multiHoldSec * 1000;        // still at the widest, then again at the closest
   const fade = Math.min(1200, slot * 0.3);
-  const T = n * slot;
-  const run = slot + fade;                   // a push-in lasts its fade-in plus its slot
+  const P = slot + 2 * hold;                 // one photo's turn
+  const T = n * P;
+  const run = P + fade;                      // a photo is shown from its fade-in until covered
   const p = (ms: number) => `${((ms / T) * 100).toFixed(3)}%`;
   const k = PACE_K[m.speedup];
-  // The paced push-in reaches the full zoom depth as the photo starts to fade
-  // out, so the close-up is seen. Through the fade it carries on from its final
-  // speed, slowing to a stop as the photo disappears: no visible jolt, and at
+  // u: ms since the photo started fading in. It stays still for `hold`, then
+  // the paced push-in reaches the full zoom depth, then it stays still again
+  // for `hold` until the next photo starts to cover it, so the close-up is
+  // seen. Without a hold it instead carries on through the crossfade from its
+  // final speed, slowing to a stop as it disappears: no visible jolt, and at
   // most a quarter of the depth again past it (a steeper stop for fast paces).
   const endSpeed = paceSpeedAt(k, 1) / slot;              // progress per ms
   const q = Math.max(2, (endSpeed * fade) / 0.25);
   const progress = (u: number) => {
-    if (u <= slot) return paceAt(k, u / slot);
+    if (u <= hold) return 0;
+    if (u <= hold + slot) return paceAt(k, (u - hold) / slot);
+    if (hold > 0) return 1;
     const d = Math.min(u - slot, fade);
     return 1 + ((endSpeed * fade) / q) * (1 - (1 - d / fade) ** q);
   };
-  // Sample points (ms into the move): along the eased curve, then the fade.
   const us = [
-    ...Array.from({ length: SAMPLES + 1 }, (_, k) => (slot * k) / SAMPLES),
-    ...Array.from({ length: 6 }, (_, k) => slot + (fade * (k + 1)) / 6),
+    ...Array.from({ length: SAMPLES + 1 }, (_, k) => hold + (slot * k) / SAMPLES),
+    ...(hold > 0
+      ? [P, run]
+      : Array.from({ length: 6 }, (_, k) => slot + (fade * (k + 1)) / 6)),
   ];
   let out = '';
 
@@ -223,19 +236,20 @@ export function motionPlan(n: number, m: MotionSettings): MotionPlan {
     const frames: Array<[number, Pose]> = [];
 
     if (i > 0) {
-      const inStart = i * slot - fade;
-      const inEnd   = i * slot;
+      const inStart = i * P - fade;
+      const inEnd   = i * P;
       const opacity = i < n - 1
-        ? `0%,${p(inStart)}{opacity:0}${p(inEnd)},${p((n - 1) * slot)}{opacity:1}${p((n - 1) * slot + 1)},100%{opacity:0}`
+        ? `0%,${p(inStart)}{opacity:0}${p(inEnd)},${p((n - 1) * P)}{opacity:1}${p((n - 1) * P + 1)},100%{opacity:0}`
         : `0%,${p(inStart)}{opacity:0}${p(inEnd)},${p(T - fade)}{opacity:1}100%{opacity:0}`;
       out += `@keyframes ${id}o${i}{${opacity}}`;
       frames.push([0, from]);
+      frames.push([inStart, from]);
       for (const u of us) frames.push([inStart + u, pose(u)]);
       if (inStart + run < T) frames.push([T, pose(run)]);
     } else {
       // Photo 0 is revealed at T − fade (end of the previous cycle) and moves
-      // until photo 1 covers it at `slot`, so its move wraps across the cycle.
-      for (const u of [...us, fade]) {
+      // until photo 1 covers it at P, so its move wraps across the cycle.
+      for (const u of [0, ...us, fade]) {
         const g = u < fade ? T - fade + u : u - fade;
         frames.push([g, pose(u)]);
       }
