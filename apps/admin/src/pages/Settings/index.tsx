@@ -215,11 +215,11 @@ const STOREFRONT_ORIGIN = import.meta.env.VITE_STOREFRONT_ORIGIN ?? 'https://kri
 type Speedup = 'none' | 'gentle' | 'moderate' | 'strong' | 'dramatic';
 
 const SPEEDUP_OPTIONS: Array<{ id: Speedup; label: string; hint: string }> = [
-  { id: 'none',     label: 'Steady',   hint: 'Same speed all the way in.' },
-  { id: 'gentle',   label: 'Gentle',   hint: 'About 2× faster near the fabric than at the start.' },
-  { id: 'moderate', label: 'Moderate', hint: 'About 3½× faster near the fabric.' },
-  { id: 'strong',   label: 'Strong',   hint: 'About 6× faster near the fabric.' },
-  { id: 'dramatic', label: 'Dramatic', hint: 'About 12× faster: a slow start, then a rush in.' },
+  { id: 'none',     label: 'Steady',   hint: 'An even approach all the way in.' },
+  { id: 'gentle',   label: 'Gentle',   hint: 'Eases in: a little more of the zoom saved for the end.' },
+  { id: 'moderate', label: 'Moderate', hint: 'Half of the zoom happens in the last quarter.' },
+  { id: 'strong',   label: 'Strong',   hint: 'A slow start, then a quick push to the fabric.' },
+  { id: 'dramatic', label: 'Dramatic', hint: 'Barely moves at first, then rushes in to the fabric.' },
 ];
 
 interface PreviewProduct { slug: string; name: string; status: string; image_count: number }
@@ -234,6 +234,8 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
   const [speedup, setSpeedup] = useState<Speedup>(
     SPEEDUP_OPTIONS.find((o) => o.id === savedSpeedup)?.id ?? 'gentle');
   const [singleHold, setSingleHold] = useState(Number(settings.motion_single_hold ?? 2));
+  const [onceMulti, setOnceMulti] = useState(Boolean(settings.motion_once_multi));
+  const [onceSingle, setOnceSingle] = useState(Boolean(settings.motion_once_single));
   const [previewSlug, setPreviewSlug] = useState('');
 
   // Products to preview with: active ones, most photos first.
@@ -253,13 +255,28 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
   useEffect(() => {
     if (!previewSlug) return;
     const t = setTimeout(() => {
-      const q = new URLSearchParams({
-        slug: previewSlug, zoom: String(zoomPct), seconds: String(seconds), speedup, hold: String(singleHold),
-      });
-      setPreviewSrc(`${STOREFRONT_ORIGIN}/motion-preview?${q}`);
+      setPreviewSrc(previewUrl());
     }, 400);
     return () => clearTimeout(t);
-  }, [previewSlug, zoomPct, seconds, speedup, singleHold]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewSlug, zoomPct, seconds, speedup, singleHold, onceMulti, onceSingle]);
+
+  function previewUrl(compare?: 'zoom' | 'seconds' | 'speedup') {
+    const q = new URLSearchParams({
+      slug: previewSlug, zoom: String(zoomPct), seconds: String(seconds), speedup, hold: String(singleHold),
+      once_multi: String(onceMulti), once_single: String(onceSingle),
+    });
+    if (compare) q.set('compare', compare);
+    return `${STOREFRONT_ORIGIN}/motion-preview?${q}`;
+  }
+
+  // Opens the options for one setting side by side, in a new tab.
+  const compareLink = (what: 'zoom' | 'seconds' | 'speedup') => previewSlug ? (
+    <a href={previewUrl(what)} target="_blank" rel="noopener noreferrer"
+      className="inline-block mt-1 text-xs font-medium text-kb-teal hover:underline">
+      Compare side by side ↗
+    </a>
+  ) : null;
 
   const saveMutation = useMutation({
     mutationFn: async (data: Record<string, unknown>) => {
@@ -302,16 +319,18 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
               className="w-full accent-kb-teal"
             />
             <div className="flex justify-between text-xs text-kb-muted"><span>Gentle</span><span>Close-up</span></div>
+            {compareLink('zoom')}
           </Field>
 
           <Field label={`Time per photo: ${seconds.toFixed(1)} s`} hint="Lower is faster. A single photo zooms in over 1½× this, then back out.">
             <input
-              type="range" min={3} max={8} step={0.5}
+              type="range" min={2} max={12} step={0.5}
               value={seconds}
               onChange={(e) => setSeconds(Number(e.target.value))}
               className="w-full accent-kb-teal"
             />
             <div className="flex justify-between text-xs text-kb-muted"><span>Faster</span><span>Slower</span></div>
+            {compareLink('seconds')}
           </Field>
 
           <Field label="Speed up near the fabric" hint={SPEEDUP_OPTIONS.find((o) => o.id === speedup)?.hint}>
@@ -330,6 +349,7 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
                 </button>
               ))}
             </div>
+            {compareLink('speedup')}
           </Field>
 
           <Field
@@ -344,6 +364,24 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
             />
             <div className="flex justify-between text-xs text-kb-muted"><span>No pause</span><span>5 s</span></div>
           </Field>
+
+          <div className="space-y-2">
+            <p className="text-sm font-medium text-kb-charcoal">Play once, then stop</p>
+            {([
+              [onceMulti, setOnceMulti, 'Products with several photos', 'Goes through the photos once and settles on the first one.'],
+              [onceSingle, setOnceSingle, 'Products with a single photo', 'Zooms in, pauses, zooms back out and stays on the full photo.'],
+            ] as const).map(([value, set, label, hint]) => (
+              <label key={label} className="flex items-start gap-3 cursor-pointer">
+                <input type="checkbox" checked={value} onChange={(e) => set(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded accent-kb-teal" />
+                <span>
+                  <span className="block text-sm text-kb-charcoal">{label}</span>
+                  <span className="block text-xs text-kb-muted">{hint}</span>
+                </span>
+              </label>
+            ))}
+            <p className="text-xs text-kb-muted">When unticked, the motion repeats for as long as the page is open.</p>
+          </div>
         </fieldset>
 
         <button
@@ -353,6 +391,8 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
             motion_seconds: seconds,
             motion_speedup: speedup,
             motion_single_hold: singleHold,
+            motion_once_multi: onceMulti,
+            motion_once_single: onceSingle,
           })}
           disabled={saveMutation.isPending}
           className="px-5 py-2.5 bg-kb-teal text-white text-sm font-medium rounded-lg hover:opacity-90 disabled:opacity-50"

@@ -11,12 +11,16 @@ export interface MotionSettings {
   enabled: boolean;
   /** How far each photo zooms in, as % of its size (10–60). */
   zoomPct: number;
-  /** Seconds each photo is the main one (3–8). */
+  /** Seconds each photo is the main one (2–12). */
   seconds: number;
   /** How much the zoom speeds up as it gets close to the fabric. */
   speedup: Speedup;
   /** Single photo: seconds it stays still at its closest and widest points (0–5). */
   singleHoldSec: number;
+  /** Play the cycle once, then stay on the last frame: products with several photos. */
+  onceMulti: boolean;
+  /** The same for products with a single photo. */
+  onceSingle: boolean;
 }
 
 export const MOTION_DEFAULTS: MotionSettings = {
@@ -25,11 +29,18 @@ export const MOTION_DEFAULTS: MotionSettings = {
   seconds: 4.5,
   speedup: 'gentle',
   singleHoldSec: 2,
+  onceMulti: false,
+  onceSingle: false,
+};
+
+/** Admin labels, also used by the side-by-side compare preview. */
+export const SPEEDUP_LABELS: Record<Speedup, string> = {
+  none: 'Steady', gentle: 'Gentle', moderate: 'Moderate', strong: 'Strong', dramatic: 'Dramatic',
 };
 
 export const MOTION_LIMITS = {
   zoomPct: { min: 10, max: 60 },
-  seconds: { min: 3, max: 8 },
+  seconds: { min: 2, max: 12 },
   singleHoldSec: { min: 0, max: 5 },
 } as const;
 
@@ -41,6 +52,8 @@ export function parseMotionSettings(s: Record<string, unknown> | null | undefine
     const n = typeof v === 'number' ? v : parseFloat(String(v));
     return Number.isFinite(n) ? n : fallback;
   };
+  const bool = (v: unknown, fallback: boolean) =>
+    v === undefined || v === null || v === '' ? fallback : v === true || v === 'true' || v === '1';
   const enabled = s?.motion_enabled;
   // 'subtle' and 'strong' were the two levels before there were five.
   const raw = s?.motion_speedup === 'subtle' ? 'gentle' : s?.motion_speedup;
@@ -52,57 +65,43 @@ export function parseMotionSettings(s: Record<string, unknown> | null | undefine
     speedup: speedup ?? MOTION_DEFAULTS.speedup,
     singleHoldSec: clamp(num(s?.motion_single_hold, MOTION_DEFAULTS.singleHoldSec),
       MOTION_LIMITS.singleHoldSec.min, MOTION_LIMITS.singleHoldSec.max),
+    onceMulti: bool(s?.motion_once_multi, MOTION_DEFAULTS.onceMulti),
+    onceSingle: bool(s?.motion_once_single, MOTION_DEFAULTS.onceSingle),
   };
 }
 
-// ── Easing ───────────────────────────────────────────────────────────────────
-
-type Bezier = [number, number, number, number];
+// ── Pace ─────────────────────────────────────────────────────────────────────
 
 /**
- * Several photos: each push-in accelerates toward the full zoom depth. With
- * control points at x 0.3 and 0.7, start speed is y1/0.3 and end speed
- * (1 − y2)/0.3. Measured end vs start: none 1×, gentle ~2×, moderate ~3.5×,
- * strong ~6×, dramatic ~12×.
+ * How the push-in is spread over its time, as progress L (0–1) at time
+ * fraction x: L = 0.1·x + 0.9·x^k. L is measured in perceived zoom (log of
+ * scale), so Steady looks like an even approach. Larger k saves more of the
+ * zoom for the end: the share of it in the last quarter is about 25%, 36%,
+ * 49%, 60% and 71%; Dramatic barely moves for the first half.
  */
-const ACCELERATE: Record<Speedup, Bezier> = {
-  none:     [0, 0, 1, 1],
-  gentle:   [0.3, 0.21,  0.7, 0.55],
-  moderate: [0.3, 0.15,  0.7, 0.40],
-  strong:   [0.3, 0.105, 0.7, 0.25],
-  dramatic: [0.3, 0.06,  0.7, 0.13],
-};
+const PACE_K: Record<Speedup, number> = { none: 1, gentle: 1.6, moderate: 2.5, strong: 3.5, dramatic: 5 };
+
+const paceAt = (k: number, x: number) => (k === 1 ? x : 0.1 * x + 0.9 * x ** k);
+const paceSpeedAt = (k: number, x: number) => (k === 1 ? 1 : 0.1 + 0.9 * k * x ** (k - 1));
 
 /**
- * A single photo zooms in and back out, so the push-in must come to rest at
- * the closest point: its speed peaks late (close to the fabric), then stops.
+ * A single photo zooms in and back out, so its push-in comes to rest at the
+ * closest point: the same pace, tapered to a stop by (1 − x⁴), renormalised.
  */
-const PUSH_IN_TO_REST: Record<Speedup, Bezier> = {
-  none:     [0.42, 0, 0.58, 1],
-  gentle:   [0.52, 0, 0.72, 1],
-  moderate: [0.62, 0, 0.80, 1],
-  strong:   [0.70, 0, 0.86, 1],
-  dramatic: [0.78, 0, 0.92, 1],
-};
-
-/** Progress (0–1) at time fraction x (0–1) of a CSS cubic-bezier. */
-function bezierAt([x1, y1, x2, y2]: Bezier, x: number): number {
-  if (x <= 0) return 0;
-  if (x >= 1) return 1;
-  const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
-  const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
-  const sx = (t: number) => ((ax * t + bx) * t + cx) * t;
-  let lo = 0, hi = 1, t = x;
-  for (let i = 0; i < 30; i++) {       // bisection: monotonic in t for valid CSS curves
-    const v = sx(t);
-    if (Math.abs(v - x) < 1e-5) break;
-    if (v < x) lo = t; else hi = t;
-    t = (lo + hi) / 2;
+function restingPace(k: number): (x: number) => number {
+  const N = 400;
+  const cum = [0];
+  for (let i = 1; i <= N; i++) {
+    const x = (i - 0.5) / N;
+    cum.push(cum[i - 1] + paceSpeedAt(k, x) * (1 - x ** 4));
   }
-  return ((ay * t + by) * t + cy) * t;
+  const total = cum[N];
+  return (x: number) => {
+    const f = Math.min(N, Math.max(0, x * N)), i = Math.floor(f);
+    const v = i >= N ? cum[N] : cum[i] + (cum[i + 1] - cum[i]) * (f - i);
+    return v / total;
+  };
 }
-
-const bezierCss = (b: Bezier) => `cubic-bezier(${b.join(',')})`;
 
 // ── Camera moves ─────────────────────────────────────────────────────────────
 
@@ -133,6 +132,12 @@ function moveFor(i: number, zoomPct: number): [Pose, Pose] {
 
 const lerp = (a: Pose, b: Pose, k: number): Pose =>
   ({ s: a.s + (b.s - a.s) * k, x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
+
+/** Pose at perceived progress L: scale grows geometrically, the drift with it. */
+const poseAt = (a: Pose, b: Pose, L: number): Pose => {
+  const r = b.s / a.s;
+  return lerp(a, b, (r ** L - 1) / (r - 1));
+};
 const tf = (p: Pose) => `scale(${p.s.toFixed(4)}) translate(${p.x.toFixed(3)}%,${p.y.toFixed(3)}%)`;
 
 // ── Keyframes ────────────────────────────────────────────────────────────────
@@ -157,11 +162,15 @@ export interface MotionPlan {
  * Each photo's push-in runs from the start of its fade-in until it is covered:
  * eased up to the full zoom depth as it starts fading out, then at its final
  * speed. One photo instead zooms in (to rest), holds, zooms back out and
- * holds, on repeat.
+ * holds. Both repeat, or play once and stay on the last frame (the first
+ * photo, or the single photo at full view).
  */
 export function motionPlan(n: number, m: MotionSettings): MotionPlan {
+  const once = n === 1 ? m.onceSingle : m.onceMulti;
   const id = `kbm${n}z${Math.round(m.zoomPct)}s${Math.round(m.seconds * 10)}${m.speedup}` +
-    (n === 1 ? `h${Math.round(m.singleHoldSec * 10)}` : '');
+    (n === 1 ? `h${Math.round(m.singleHoldSec * 10)}` : '') + (once ? 'x1' : '');
+  // Once: play one cycle, then hold its last frame.
+  const repeat = once ? '1 forwards' : 'infinite';
   const reduced = `@media (prefers-reduced-motion: reduce){[class*="${id}-t"]{animation:none!important}}`;
 
   if (n === 1) {
@@ -170,12 +179,17 @@ export function motionPlan(n: number, m: MotionSettings): MotionPlan {
     const inMs = m.seconds * 1500, outMs = m.seconds * 1000, hold = m.singleHoldSec * 1000;
     const T = inMs + hold + outMs + hold;
     const p = (ms: number) => `${((ms / T) * 100).toFixed(3)}%`;
+    const pace = restingPace(PACE_K[m.speedup]);
+    const lin = 'animation-timing-function:linear';
+    let inFrames = '';
+    for (let k = 0; k < SAMPLES; k++) {
+      inFrames += `${p((inMs * k) / SAMPLES)}{transform:${tf(poseAt(from, to, pace(k / SAMPLES)))};${lin}}`;
+    }
     const css =
-      `@keyframes ${id}t0{` +
-        `0%{transform:${tf(from)};animation-timing-function:${bezierCss(PUSH_IN_TO_REST[m.speedup])}}` +
+      `@keyframes ${id}t0{` + inFrames +
         `${p(inMs)},${p(inMs + hold)}{transform:${tf(to)};animation-timing-function:cubic-bezier(0.42,0,0.58,1)}` +
         `${p(inMs + hold + outMs)},100%{transform:${tf(from)}}}` +
-      `.${id}-t0{animation:${id}t0 ${Math.round(T)}ms infinite}` + reduced;
+      `.${id}-t0{animation:${id}t0 ${Math.round(T)}ms ${repeat}}` + reduced;
     return { css, fadeClass: () => '', moveClass: () => `${id}-t0` };
   }
 
@@ -184,16 +198,17 @@ export function motionPlan(n: number, m: MotionSettings): MotionPlan {
   const T = n * slot;
   const run = slot + fade;                   // a push-in lasts its fade-in plus its slot
   const p = (ms: number) => `${((ms / T) * 100).toFixed(3)}%`;
-  const ease = ACCELERATE[m.speedup];
-  // The eased push-in reaches the full zoom depth as the photo starts to fade
+  const k = PACE_K[m.speedup];
+  // The paced push-in reaches the full zoom depth as the photo starts to fade
   // out, so the close-up is seen. Through the fade it carries on from its final
-  // speed, slowing smoothly to a stop as the photo disappears (no visible jolt,
-  // and only a modest push past the depth: endSpeed·fade/2 of it).
-  const endSpeed = (1 - bezierAt(ease, 1 - 1e-3)) / 1e-3;
+  // speed, slowing to a stop as the photo disappears: no visible jolt, and at
+  // most a quarter of the depth again past it (a steeper stop for fast paces).
+  const endSpeed = paceSpeedAt(k, 1) / slot;              // progress per ms
+  const q = Math.max(2, (endSpeed * fade) / 0.25);
   const progress = (u: number) => {
-    if (u <= slot) return bezierAt(ease, u / slot);
-    const d = u - slot;
-    return 1 + (endSpeed / slot) * (d - (d * d) / (2 * fade));
+    if (u <= slot) return paceAt(k, u / slot);
+    const d = Math.min(u - slot, fade);
+    return 1 + ((endSpeed * fade) / q) * (1 - (1 - d / fade) ** q);
   };
   // Sample points (ms into the move): along the eased curve, then the fade.
   const us = [
@@ -204,7 +219,7 @@ export function motionPlan(n: number, m: MotionSettings): MotionPlan {
 
   for (let i = 0; i < n; i++) {
     const [from, to] = moveFor(i, m.zoomPct);
-    const pose = (u: number) => lerp(from, to, progress(u));   // u: ms into the move
+    const pose = (u: number) => poseAt(from, to, progress(u));   // u: ms into the move
     const frames: Array<[number, Pose]> = [];
 
     if (i > 0) {
@@ -234,8 +249,8 @@ export function motionPlan(n: number, m: MotionSettings): MotionPlan {
   }
 
   for (let i = 0; i < n; i++) {
-    if (i > 0) out += `.${id}-o${i}{animation:${id}o${i} ${T}ms linear infinite;opacity:0}`;
-    out += `.${id}-t${i}{animation:${id}t${i} ${T}ms linear infinite}`;
+    if (i > 0) out += `.${id}-o${i}{animation:${id}o${i} ${T}ms linear ${repeat};opacity:0}`;
+    out += `.${id}-t${i}{animation:${id}t${i} ${T}ms linear ${repeat}}`;
   }
   return {
     css: out + reduced,

@@ -108,6 +108,8 @@ export interface PublicSettings {
   motion_seconds?: number;
   motion_speedup?: string;
   motion_single_hold?: number;
+  motion_once_multi?: boolean;
+  motion_once_single?: boolean;
 }
 
 export interface CartItem {
