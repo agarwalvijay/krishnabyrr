@@ -5,6 +5,7 @@ import { serverFetch, serverFetchList, imageUrl, getStockStatus, formatINR, disc
 import Breadcrumb from '@/components/ui/Breadcrumb';
 import ProductCard from '@/components/ui/ProductCard';
 import ProductGallery from './ProductGallery';
+import { parseMotionSettings } from '@/lib/motion';
 import ProductActions from './ProductActions';
 import PincodeChecker from './PincodeChecker';
 import RecentlyViewed from './RecentlyViewed';
@@ -141,6 +142,7 @@ export default async function ProductDetailPage({ params }: { params: Params }) 
             images={product.images ?? []}
             productName={product.name}
             videoUrl={product.video_url}
+            motion={parseMotionSettings(settings as Record<string, unknown>)}
           />
         </div>
 

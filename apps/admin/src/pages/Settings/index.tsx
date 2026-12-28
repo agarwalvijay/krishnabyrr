@@ -4,7 +4,7 @@ import toast from 'react-hot-toast';
 import AdminLayout from '../../components/Layout/AdminLayout';
 import { api } from '../../lib/api';
 
-type Tab = 'store' | 'shipping' | 'exchange' | 'notifications' | 'payments' | 'mobile' | 'security' | 'whatsapp';
+type Tab = 'store' | 'shipping' | 'exchange' | 'motion' | 'notifications' | 'payments' | 'mobile' | 'security' | 'whatsapp';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -201,6 +201,169 @@ function ShippingTab({ settings }: { settings: Record<string, unknown> }) {
       >
         {saveMutation.isPending ? 'Saving…' : 'Save Shipping'}
       </button>
+    </div>
+  );
+}
+
+// ── Product motion settings ───────────────────────────────────────────────────
+// The pan-and-zoom view product pages open on. Defaults and limits must match
+// apps/web/lib/motion.ts (MOTION_DEFAULTS, MOTION_LIMITS), which also clamps
+// whatever is saved here.
+
+const STOREFRONT_ORIGIN = import.meta.env.VITE_STOREFRONT_ORIGIN ?? 'https://krishnasbliss.com';
+
+type Speedup = 'none' | 'subtle' | 'strong';
+
+const SPEEDUP_OPTIONS: Array<{ id: Speedup; label: string; hint: string }> = [
+  { id: 'none',   label: 'Steady',   hint: 'Same speed all the way in' },
+  { id: 'subtle', label: 'Subtle',   hint: 'A little faster near the fabric' },
+  { id: 'strong', label: 'Stronger', hint: 'Noticeably faster near the fabric' },
+];
+
+interface PreviewProduct { slug: string; name: string; status: string; image_count: number }
+
+function MotionTab({ settings }: { settings: Record<string, unknown> }) {
+  const queryClient = useQueryClient();
+  const [enabled, setEnabled] = useState(settings.motion_enabled === undefined ? true : Boolean(settings.motion_enabled));
+  const [zoomPct, setZoomPct] = useState(Number(settings.motion_zoom_pct ?? 25));
+  const [seconds, setSeconds] = useState(Number(settings.motion_seconds ?? 4.5));
+  const [speedup, setSpeedup] = useState<Speedup>(
+    (['none', 'subtle', 'strong'] as const).includes(settings.motion_speedup as Speedup)
+      ? (settings.motion_speedup as Speedup) : 'subtle');
+  const [previewSlug, setPreviewSlug] = useState('');
+
+  // Products to preview with: active ones, most photos first.
+  const { data: products } = useQuery<PreviewProduct[]>({
+    queryKey: ['motion-preview-products'],
+    queryFn: () => api.get('/admin/products', { params: { limit: 100, status: 'active' } })
+      .then((r) => (r.data.data as PreviewProduct[])
+        .filter((p) => p.status === 'active' && p.image_count > 0)
+        .sort((a, b) => b.image_count - a.image_count)),
+  });
+  useEffect(() => {
+    if (!previewSlug && products?.length) setPreviewSlug(products[0].slug);
+  }, [products, previewSlug]);
+
+  // The preview iframe follows the controls, settling 400 ms after the last change.
+  const [previewSrc, setPreviewSrc] = useState('');
+  useEffect(() => {
+    if (!previewSlug) return;
+    const t = setTimeout(() => {
+      const q = new URLSearchParams({ slug: previewSlug, zoom: String(zoomPct), seconds: String(seconds), speedup });
+      setPreviewSrc(`${STOREFRONT_ORIGIN}/motion-preview?${q}`);
+    }, 400);
+    return () => clearTimeout(t);
+  }, [previewSlug, zoomPct, seconds, speedup]);
+
+  const saveMutation = useMutation({
+    mutationFn: async (data: Record<string, unknown>) => {
+      await api.put('/admin/settings', data);
+      // Product pages are cached: refresh them so the change shows right away.
+      return api.post('/admin/revalidate-cache').then(() => true, () => false);
+    },
+    onSuccess: (refreshed) => {
+      if (refreshed) toast.success('Motion settings saved — product pages updated');
+      else toast.success('Motion settings saved. Product pages will show it within the hour, or use Refresh Site Cache.');
+      queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
+    },
+    onError: () => toast.error('Save failed'),
+  });
+
+  return (
+    <div className="flex flex-col lg:flex-row gap-8">
+      <div className="space-y-6 max-w-lg flex-1">
+        <label className="flex items-center gap-3 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(e) => setEnabled(e.target.checked)}
+            className="w-4 h-4 rounded accent-kb-teal"
+          />
+          <div>
+            <p className="text-sm font-medium text-kb-charcoal">Show motion on product pages</p>
+            <p className="text-xs text-kb-muted">
+              Product pages open on a slow pan-and-zoom across the product&apos;s photos. When off, they open on the first photo.
+            </p>
+          </div>
+        </label>
+
+        <fieldset disabled={!enabled} className="space-y-6 disabled:opacity-50">
+          <Field label={`Zoom depth: ${zoomPct}%`} hint="How close it gets to the fabric. Higher shows more weave and print detail.">
+            <input
+              type="range" min={10} max={40} step={1}
+              value={zoomPct}
+              onChange={(e) => setZoomPct(Number(e.target.value))}
+              className="w-full accent-kb-teal"
+            />
+            <div className="flex justify-between text-xs text-kb-muted"><span>Gentle</span><span>Close-up</span></div>
+          </Field>
+
+          <Field label={`Time per photo: ${seconds.toFixed(1)} s`} hint="Lower is faster. A single photo zooms in over 1½× this, then back out.">
+            <input
+              type="range" min={3} max={8} step={0.5}
+              value={seconds}
+              onChange={(e) => setSeconds(Number(e.target.value))}
+              className="w-full accent-kb-teal"
+            />
+            <div className="flex justify-between text-xs text-kb-muted"><span>Faster</span><span>Slower</span></div>
+          </Field>
+
+          <Field label="Speed up near the fabric">
+            <div className="grid grid-cols-3 gap-2">
+              {SPEEDUP_OPTIONS.map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => setSpeedup(o.id)}
+                  className={[
+                    'rounded-lg border px-3 py-2 text-left transition-colors',
+                    speedup === o.id ? 'border-kb-teal bg-kb-teal/5' : 'border-gray-200 hover:border-gray-300',
+                  ].join(' ')}
+                >
+                  <span className="block text-sm font-medium text-kb-charcoal">{o.label}</span>
+                  <span className="block text-xs text-kb-muted">{o.hint}</span>
+                </button>
+              ))}
+            </div>
+          </Field>
+        </fieldset>
+
+        <button
+          onClick={() => saveMutation.mutate({
+            motion_enabled: enabled,
+            motion_zoom_pct: zoomPct,
+            motion_seconds: seconds,
+            motion_speedup: speedup,
+          })}
+          disabled={saveMutation.isPending}
+          className="px-5 py-2.5 bg-kb-teal text-white text-sm font-medium rounded-lg hover:opacity-90 disabled:opacity-50"
+        >
+          {saveMutation.isPending ? 'Saving…' : 'Save Motion'}
+        </button>
+      </div>
+
+      <div className="w-full max-w-[300px]">
+        <Field label="Preview" hint="Shows unsaved changes. Products with two or more photos crossfade between them.">
+          <select
+            value={previewSlug}
+            onChange={(e) => setPreviewSlug(e.target.value)}
+            className={`${inputCls} mb-3`}
+          >
+            {(products ?? []).map((p) => (
+              <option key={p.slug} value={p.slug}>
+                {p.name} ({p.image_count} photo{p.image_count === 1 ? '' : 's'})
+              </option>
+            ))}
+          </select>
+          <div className="relative aspect-[3/4] rounded-xl overflow-hidden bg-gray-100 border border-gray-100">
+            {previewSrc ? (
+              <iframe key={previewSrc} src={previewSrc} title="Motion preview" className="absolute inset-0 w-full h-full" />
+            ) : (
+              <p className="absolute inset-0 flex items-center justify-center text-xs text-kb-muted">Loading…</p>
+            )}
+          </div>
+        </Field>
+      </div>
     </div>
   );
 }
@@ -963,6 +1126,7 @@ const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'store',         label: 'Store' },
   { id: 'shipping',      label: 'Shipping' },
   { id: 'exchange',      label: 'Exchange' },
+  { id: 'motion',        label: 'Product Motion' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'payments',      label: 'Payments' },
   { id: 'mobile',        label: 'Mobile App' },
@@ -1011,6 +1175,7 @@ export default function SettingsPage() {
           {activeTab === 'store'         && <StoreTab settings={settings} />}
           {activeTab === 'shipping'      && <ShippingTab settings={settings} />}
           {activeTab === 'exchange'      && <ExchangeTab settings={settings} />}
+          {activeTab === 'motion'        && <MotionTab settings={settings} />}
           {activeTab === 'notifications' && <NotificationsTab settings={settings} />}
           {activeTab === 'payments'      && <PaymentsTab settings={settings} />}
           {activeTab === 'mobile'        && <MobileAppTab settings={settings} />}

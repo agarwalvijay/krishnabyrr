@@ -192,6 +192,7 @@ router.get('/', requireAuth, async (req, res, next) => {
           FROM (SELECT id, gcs_path, alt_text FROM product_images
                 WHERE product_id = p.id AND is_primary = true LIMIT 1) pi
          ) AS primary_image,
+         (SELECT COUNT(*)::int FROM product_images WHERE product_id = p.id) AS image_count,
          (SELECT cd.name
             FROM cat_depth cd
             JOIN product_categories pc ON pc.category_id = cd.id

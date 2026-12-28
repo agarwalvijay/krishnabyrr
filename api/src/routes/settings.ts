@@ -18,6 +18,11 @@ const PUBLIC_KEYS = [
   'ga_tag',
   'payment_disclaimer_enabled',
   'payment_disclaimer_text',
+  // Product gallery motion view (Admin → Settings → Product Motion)
+  'motion_enabled',
+  'motion_zoom_pct',
+  'motion_seconds',
+  'motion_speedup',
 ] as const;
 
 router.get('/public', async (_req, res, next) => {

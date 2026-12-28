@@ -4,11 +4,14 @@ import { useState, useRef } from 'react';
 import Image from 'next/image';
 import { imageUrl, type ProductImage } from '@/lib/api';
 import ProductMotion from './ProductMotion';
+import { MOTION_DEFAULTS, type MotionSettings } from '@/lib/motion';
 
 interface Props {
   images: ProductImage[];
   productName: string;
   videoUrl?: string | null;
+  /** From Admin → Settings → Product Motion. */
+  motion?: MotionSettings;
 }
 
 function VideoModal({ videoUrl, onClose }: { videoUrl: string; onClose: () => void }) {
@@ -48,15 +51,16 @@ function VideoModal({ videoUrl, onClose }: { videoUrl: string; onClose: () => vo
 /** selectedIdx value for the motion slide. */
 const MOTION = -1;
 
-export default function ProductGallery({ images, productName, videoUrl }: Props) {
+export default function ProductGallery({ images, productName, videoUrl, motion = MOTION_DEFAULTS }: Props) {
   // With two or more photos, the gallery opens on a pan-and-zoom "motion"
   // slide (MOTION), followed by the photos (0 … n-1).
-  const hasMotion = images.length > 1;
+  const hasMotion = motion.enabled && images.length > 1;
   const [selectedIdx, setSelectedIdx] = useState(hasMotion ? MOTION : 0);
   const [videoOpen, setVideoOpen]     = useState(false);
   const touchStartX = useRef<number | null>(null);
 
-  const showMotion = hasMotion && selectedIdx === MOTION;
+  // A single photo has no separate motion slide: it is shown in motion itself.
+  const showMotion = (hasMotion && selectedIdx === MOTION) || (motion.enabled && images.length === 1);
   const selected   = showMotion ? undefined : images[selectedIdx];
   const last       = images.length - 1;
 
@@ -97,7 +101,7 @@ export default function ProductGallery({ images, productName, videoUrl }: Props)
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
       >
-        {showMotion && <ProductMotion images={images} productName={productName} />}
+        {showMotion && <ProductMotion images={images} productName={productName} settings={motion} />}
 
         {!showMotion && selected && (
           <Image

@@ -103,6 +103,10 @@ export interface PublicSettings {
   exchange_active?: string;
   support_email?: string;
   ga_tag?: string;
+  motion_enabled?: boolean;
+  motion_zoom_pct?: number;
+  motion_seconds?: number;
+  motion_speedup?: string;
 }
 
 export interface CartItem {
