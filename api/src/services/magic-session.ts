@@ -14,6 +14,11 @@
  *      (or whatever payload the laptop needs).
  *   3. The laptop polls pollSession(session_id) every 2s. On 'approved'
  *      it receives the payload and the session is deleted (single-use).
+ *      On 'declined' the phone's owner said the request wasn't theirs.
+ *
+ * The phone page never acts on load: it shows who the link is for and waits
+ * for the person to approve or decline, so an unsolicited link tapped out of
+ * curiosity does not sign a stranger's laptop in.
  *
  * Security: the WhatsApp link only contains the verification token, never
  * the session_id — so an attacker who intercepts the WA message cannot
@@ -45,7 +50,13 @@ interface ApprovedSession {
   approved_at: string;
 }
 
-type Session = PendingSession | ApprovedSession;
+interface DeclinedSession {
+  status:      'declined';
+  purpose:     MagicPurpose;
+  declined_at: string;
+}
+
+type Session = PendingSession | ApprovedSession | DeclinedSession;
 
 function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -105,8 +116,31 @@ export async function markApproved(token: string, payload: unknown): Promise<voi
   await redis.del(tokenKey(tokenHash));
 }
 
+/**
+ * The person who got the link said it wasn't them: the waiting device is told
+ * so on its next poll and stops waiting. No-op without a paired session.
+ */
+export async function markDeclined(token: string): Promise<void> {
+  const redis     = await getRedisClient();
+  const tokenHash = hashToken(token);
+  const sessionId = await redis.get(tokenKey(tokenHash));
+  if (!sessionId) return;
+
+  const raw = await redis.get(sessionKey(sessionId));
+  if (!raw) return;
+  const existing = JSON.parse(raw) as Session;
+
+  const declined: DeclinedSession = {
+    status:      'declined',
+    purpose:     existing.purpose,
+    declined_at: new Date().toISOString(),
+  };
+  await redis.set(sessionKey(sessionId), JSON.stringify(declined), { EX: SESSION_TTL_SECONDS });
+  await redis.del(tokenKey(tokenHash));
+}
+
 export interface PollResult {
-  status:   'pending' | 'approved' | 'expired';
+  status:   'pending' | 'approved' | 'declined' | 'expired';
   purpose?: MagicPurpose;
   payload?: unknown;
 }
@@ -127,6 +161,9 @@ export async function pollSession(sessionId: string): Promise<PollResult> {
 
   // Single-use: delete on read so the JWT can't be replayed by another caller
   await redis.del(sessionKey(sessionId));
+  if (session.status === 'declined') {
+    return { status: 'declined', purpose: session.purpose };
+  }
   return {
     status:  'approved',
     purpose: session.purpose,

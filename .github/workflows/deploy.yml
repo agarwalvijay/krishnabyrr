@@ -3,7 +3,7 @@
 #
 # Manual trigger only (workflow_dispatch). This is deliberate — pushing to
 # main must never deploy on its own; production changes are an explicit act.
-# Builds all workspaces in CI, rsyncs artifacts to the GCP VM, writes the
+# Runs the API test suite, builds all workspaces in CI, rsyncs artifacts to the GCP VM, writes the
 # API .env from GitHub Secrets, runs migrations, and reloads pm2.
 #
 # ── Required GitHub Secrets ───────────────────────────────────────────────────
@@ -63,6 +63,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
+    # Throwaway Postgres + Redis for the API test suite (step 4b). Never prod.
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: vijayagarwal
+          POSTGRES_DB: krishnabyrr_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U vijayagarwal"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+
     steps:
 
       # ── 1. Source ─────────────────────────────────────────────────────────────
@@ -83,6 +102,21 @@ jobs:
       # ── 4. Build ──────────────────────────────────────────────────────────────
       - name: Build shared package
         run: npm run build -w packages/shared
+
+      # ── 4b. Test ── a failing test stops the deploy before anything ships ──
+      # Runs against the service containers above. DATABASE_URL is deliberately
+      # unset so the API's pool uses DB_* and the test database.
+      - name: Test API
+        working-directory: api
+        env:
+          DB_HOST: localhost
+          DB_PORT: '5432'
+          DB_USER: vijayagarwal
+          DB_NAME: krishnabyrr_test
+        run: |
+          npx ts-node src/db/migrate.ts
+          npx ts-node src/db/seed.ts
+          npm test
 
       - name: Build API
         run: npm run build -w api

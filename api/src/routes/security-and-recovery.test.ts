@@ -193,8 +193,8 @@ describe('PUT /api/account/profile', () => {
     expect(res.body.data.phone_verified).toBe(true);
   });
 
-  it('returns 409 (not 500) when the number belongs to another account', async () => {
-    await insertCustomer({ email: 'p3@sec.test', phone: '9000000013' });
+  it('returns 409 (not 500) when another account has verified the number', async () => {
+    await insertCustomer({ email: 'p3@sec.test', phone: '9000000013', verified: true });
     const id = await insertCustomer({ email: 'p4@sec.test', phone: '9000000014' });
     const res = await request(app).put('/api/account/profile')
       .set('Authorization', `Bearer ${customerToken(id)}`)

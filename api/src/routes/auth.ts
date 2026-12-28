@@ -1,12 +1,12 @@
-import { Router } from 'express';
+import { Router, type Response } from 'express';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import pool from '../db/client';
 import { requireCustomerAuth } from '../middleware/auth';
 import { loginThrottle, TOO_MANY_LOGIN_ATTEMPTS } from '../services/rate-limit';
-import { createVerificationToken, createLoginToken, verifyToken } from '../services/otp';
+import { createVerificationToken, createLoginToken, verifyToken, peekToken, type TokenPurpose } from '../services/otp';
 import { sendVerificationLink, sendLoginLink, sendPasswordChanged } from '../services/whatsapp';
-import { createPairing, markApproved, pollSession } from '../services/magic-session';
+import { createPairing, markApproved, markDeclined, pollSession } from '../services/magic-session';
 import { lookupClaimToken, markClaimTokenUsed } from '../services/claim-token';
 
 const router = Router();
@@ -29,6 +29,54 @@ function isEmail(val: string): boolean {
 function cleanPhone(raw: string): string {
   return raw.replace(/\D/g, '').slice(-10);
 }
+
+/** "priya@gmail.com" → "p•••@gmail.com" */
+function maskEmail(email: string | null): string | null {
+  if (!email) return null;
+  const [user, domain] = email.split('@');
+  return `${user.slice(0, 1)}•••@${domain}`;
+}
+
+/** Postgres unique_violation: here, another account already verified this phone. */
+function isUniqueViolation(err: unknown): boolean {
+  return (err as { code?: string })?.code === '23505';
+}
+
+const PHONE_TAKEN = {
+  error: {
+    message: 'This number is already verified on another account. Sign in with a WhatsApp link to use that account.',
+    code:    'PHONE_TAKEN',
+  },
+};
+
+const TOKEN_MESSAGES: Record<TokenPurpose, Record<string, string>> = {
+  login: {
+    INVALID:      'This login link is invalid.',
+    EXPIRED:      'This login link has expired. Please request a new one.',
+    ALREADY_USED: 'This link has already been used. Please request a new one.',
+  },
+  verify: {
+    INVALID:      'This verification link is invalid.',
+    EXPIRED:      'This verification link has expired. Please request a new one.',
+    ALREADY_USED: 'This link has already been used.',
+  },
+};
+
+/** Answers 422 for a bad magic-link token; rethrows anything else. */
+function tokenError(res: Response, err: unknown, purpose: TokenPurpose): void {
+  const code = (err as Error).message;
+  const message = TOKEN_MESSAGES[purpose][code];
+  if (!message) throw err;
+  res.status(422).json({ error: { message, code } });
+}
+
+/*
+ * Phone ownership rule: a number belongs to an account only once that account
+ * has verified it. An unverified number is just what someone typed, so several
+ * accounts may list it, and none of them can sign in with it, receive WhatsApp
+ * links for it or claim orders placed with it. Every WhatsApp link names the
+ * one account it was issued for.
+ */
 
 /**
  * Attaches guest orders placed with this phone number to the customer and
@@ -108,9 +156,12 @@ router.post('/register', async (req, res, next) => {
       }
     }
     if (normalPhone) {
-      const { rowCount } = await pool.query('SELECT id FROM customers WHERE phone = $1', [normalPhone]);
+      // Only a verified owner blocks the number. An unverified listing does
+      // not: otherwise anyone could lock a stranger out by registering first.
+      const { rowCount } = await pool.query(
+        'SELECT id FROM customers WHERE phone = $1 AND phone_verified', [normalPhone]);
       if (rowCount && rowCount > 0) {
-        res.status(409).json({ error: { message: 'Phone number already registered', code: 'PHONE_TAKEN' } });
+        res.status(409).json(PHONE_TAKEN);
         return;
       }
     }
@@ -142,7 +193,7 @@ router.post('/register', async (req, res, next) => {
     let verifySessionId: string | null = null;
     if (normalPhone) {
       try {
-        const verifyTok = await createVerificationToken(normalPhone);
+        const verifyTok = await createVerificationToken(normalPhone, customer.id);
         verifySessionId = await createPairing(verifyTok, 'verify');
         sendVerificationLink(normalPhone, name.trim(), verifyTok); // fire-and-forget
       } catch {
@@ -179,21 +230,29 @@ router.post('/login', async (req, res, next) => {
       return;
     }
 
-    const { rows: [customer] } = await pool.query<{
+    // An email names one account. An unverified phone may be listed on several
+    // accounts, so the password decides which one (the verified owner first).
+    const { rows: candidates } = await pool.query<{
       id: string; email: string | null; name: string; phone: string | null; password_hash: string | null; is_suspended: boolean;
     }>(
       byEmail
         ? 'SELECT id, email, name, phone, password_hash, is_suspended FROM customers WHERE email = $1'
-        : 'SELECT id, email, name, phone, password_hash, is_suspended FROM customers WHERE phone = $1',
+        : `SELECT id, email, name, phone, password_hash, is_suspended FROM customers
+            WHERE phone = $1 AND password_hash IS NOT NULL
+            ORDER BY phone_verified DESC, created_at
+            LIMIT 5`,
       [lookupVal],
     );
 
-    // Always run bcrypt to prevent timing attacks
+    // Always run bcrypt at least once, so a missing account takes as long as a wrong password
     const DUMMY_HASH = '$2b$12$invalidhashfortimingprotection00000000000000000000000';
-    const hashToCompare = customer?.password_hash ?? DUMMY_HASH;
-    const passwordMatch = await bcrypt.compare(password, hashToCompare);
+    let customer: (typeof candidates)[number] | undefined;
+    for (const c of candidates.length ? candidates : [undefined]) {
+      const match = await bcrypt.compare(password, c?.password_hash ?? DUMMY_HASH);
+      if (match && c?.password_hash) { customer = c; break; }
+    }
 
-    if (!customer || !customer.password_hash || !passwordMatch) {
+    if (!customer) {
       await throttle.fail();
       res.status(401).json({ error: { message: 'Invalid credentials', code: 'INVALID_CREDENTIALS' } });
       return;
@@ -337,9 +396,19 @@ router.post('/claim-order', async (req, res, next) => {
     let customerPhone = claim.phone;
 
     const { rows: [existing] } = await pool.query<{
-      id: string; email: string | null; name: string | null; phone: string;
-    }>(`SELECT id, email, name, phone FROM customers WHERE phone = $1`, [claim.phone]);
+      id: string; email: string | null; name: string | null; phone: string; is_suspended: boolean;
+    }>(
+      `SELECT id, email, name, phone, is_suspended FROM customers WHERE phone = $1 AND phone_verified`,
+      [claim.phone],
+    );
 
+    if (existing?.is_suspended) {
+      res.status(403).json({ error: { message: 'This account has been suspended. Please contact us on WhatsApp.', code: 'ACCOUNT_SUSPENDED' } });
+      return;
+    }
+
+    // Only the account that verified this number is "theirs". An unverified
+    // account listing it may be someone else's, so the claim gets a new account.
     if (existing) {
       customerId    = existing.id;
       customerEmail = existing.email;
@@ -483,18 +552,20 @@ router.post('/send-login-link', async (req, res, next) => {
     const byEmail  = isEmail(trimmed);
     const lookupVal = byEmail ? trimmed.toLowerCase() : cleanPhone(trimmed);
 
+    // A link goes only to a verified number: sending one to a number the
+    // account merely lists would sign its real owner in to someone else's account.
     const { rows: [customer] } = await pool.query<{
       id: string; name: string; phone: string | null; email: string | null;
     }>(
       byEmail
-        ? 'SELECT id, name, phone, email FROM customers WHERE email = $1'
-        : 'SELECT id, name, phone, email FROM customers WHERE phone = $1',
+        ? 'SELECT id, name, phone, email FROM customers WHERE email = $1 AND phone_verified'
+        : 'SELECT id, name, phone, email FROM customers WHERE phone = $1 AND phone_verified',
       [lookupVal],
     );
 
     // Always respond with success to prevent account enumeration
     if (!customer?.phone) {
-      // Either account not found or account has no phone — can't send WhatsApp.
+      // No account, or no verified phone on it — can't send WhatsApp.
       // Respond as if we sent a link, with a synthesised session_id so the laptop
       // can still show a "waiting" UI without revealing the account doesn't exist.
       // The session simply expires after 15 minutes since nothing approves it.
@@ -508,7 +579,7 @@ router.post('/send-login-link', async (req, res, next) => {
 
     let loginSessionId: string;
     try {
-      const token   = await createLoginToken(customer.phone);
+      const token   = await createLoginToken(customer.phone, customer.id);
       loginSessionId = await createPairing(token, 'login');
       sendLoginLink(customer.phone, customer.name, token); // fire-and-forget
     } catch (err) {
@@ -541,24 +612,21 @@ router.post('/verify-login-link', async (req, res, next) => {
     }
 
     let phone: string;
+    let customerId: string;
     try {
-      phone = await verifyToken(token, 'login');
+      ({ phone, customerId } = await verifyToken(token, 'login'));
     } catch (err) {
-      const code_ = (err as Error).message;
-      const messages: Record<string, string> = {
-        INVALID:      'This login link is invalid.',
-        EXPIRED:      'This login link has expired. Please request a new one.',
-        ALREADY_USED: 'This link has already been used. Please request a new one.',
-      };
-      res.status(422).json({ error: { message: messages[code_] ?? 'Login failed', code: code_ } });
+      tokenError(res, err, 'login');
       return;
     }
 
+    // The account the link was sent for, and only while it still holds this
+    // verified number.
     const { rows: [customer] } = await pool.query<{
       id: string; email: string | null; name: string; phone: string | null; is_suspended: boolean;
     }>(
-      'SELECT id, email, name, phone, is_suspended FROM customers WHERE phone = $1',
-      [phone],
+      'SELECT id, email, name, phone, is_suspended FROM customers WHERE id = $1 AND phone = $2 AND phone_verified',
+      [customerId, phone],
     );
 
     if (!customer) {
@@ -609,10 +677,18 @@ router.post('/send-verification', requireCustomerAuth, async (req, res, next) =>
       res.status(409).json({ error: { message: 'Phone already verified', code: 'ALREADY_VERIFIED' } });
       return;
     }
+    const { rowCount: owned } = await pool.query(
+      'SELECT 1 FROM customers WHERE phone = $1 AND phone_verified AND id <> $2',
+      [phone, req.customer!.id],
+    );
+    if (owned) {
+      res.status(409).json(PHONE_TAKEN);
+      return;
+    }
 
     let verifySessionId: string;
     try {
-      const token     = await createVerificationToken(phone);
+      const token     = await createVerificationToken(phone, req.customer!.id);
       verifySessionId = await createPairing(token, 'verify');
       sendVerificationLink(phone, c?.name ?? req.customer!.name, token);
     } catch (err) {
@@ -644,31 +720,34 @@ router.post('/verify-phone', async (req, res, next) => {
     }
 
     let phone: string;
+    let customerId: string;
     try {
-      phone = await verifyToken(token, 'verify');
+      ({ phone, customerId } = await verifyToken(token, 'verify'));
     } catch (err) {
-      const code_ = (err as Error).message;
-      const messages: Record<string, string> = {
-        INVALID:      'This verification link is invalid.',
-        EXPIRED:      'This verification link has expired. Please request a new one.',
-        ALREADY_USED: 'This link has already been used.',
-      };
-      res.status(422).json({ error: { message: messages[code_] ?? 'Verification failed', code: code_ } });
+      tokenError(res, err, 'verify');
       return;
     }
 
-    // Mark the customer's phone as verified and return a fresh JWT
-    const { rows: [customer] } = await pool.query<{
-      id: string; email: string | null; name: string; phone: string | null;
-    }>(
-      `UPDATE customers SET phone_verified = true, updated_at = NOW()
-       WHERE phone = $1
-       RETURNING id, email, name, phone`,
-      [phone],
-    );
+    // Verify the number on the one account the link was sent for, provided it
+    // still lists that number. The unique index refuses a second verified owner.
+    let customer: { id: string; email: string | null; name: string; phone: string | null } | undefined;
+    try {
+      ({ rows: [customer] } = await pool.query<{ id: string; email: string | null; name: string; phone: string | null }>(
+        `UPDATE customers SET phone_verified = true, updated_at = NOW()
+          WHERE id = $1 AND phone = $2
+          RETURNING id, email, name, phone`,
+        [customerId, phone],
+      ));
+    } catch (err) {
+      if (isUniqueViolation(err)) {
+        res.status(409).json(PHONE_TAKEN);
+        return;
+      }
+      throw err;
+    }
 
     if (!customer) {
-      res.status(404).json({ error: { message: 'Account not found', code: 'NOT_FOUND' } });
+      res.status(422).json({ error: { message: 'This link is for a number that is no longer on the account.', code: 'PHONE_CHANGED' } });
       return;
     }
 
@@ -692,6 +771,71 @@ router.post('/verify-phone', async (req, res, next) => {
     }).catch(() => {});
 
     res.json({ data: { verified: true, token: freshToken, customer } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── POST /api/auth/magic-link/preview ─────────────────────────────────────────
+// Says which account a WhatsApp link is for, without using the link up, so the
+// page can ask "is this you?" before anything happens. Body: { token, purpose }.
+// Only the person holding the link (sent to that number) can call it.
+
+function parsePurpose(v: unknown): TokenPurpose | null {
+  return v === 'login' || v === 'verify' ? v : null;
+}
+
+router.post('/magic-link/preview', async (req, res, next) => {
+  try {
+    const { token } = req.body as { token?: string };
+    const purpose = parsePurpose((req.body as { purpose?: unknown }).purpose);
+    if (!token || !purpose) {
+      res.status(400).json({ error: { message: 'token and purpose are required', code: 'VALIDATION_ERROR' } });
+      return;
+    }
+
+    let customerId: string;
+    try {
+      ({ customerId } = await peekToken(token, purpose));
+    } catch (err) {
+      tokenError(res, err, purpose);
+      return;
+    }
+
+    const { rows: [c] } = await pool.query<{ name: string; email: string | null }>(
+      'SELECT name, email FROM customers WHERE id = $1',
+      [customerId],
+    );
+    if (!c) {
+      res.status(404).json({ error: { message: 'Account not found', code: 'NOT_FOUND' } });
+      return;
+    }
+    res.json({ data: { purpose, name: c.name, email: maskEmail(c.email) } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── POST /api/auth/magic-link/decline ─────────────────────────────────────────
+// "This wasn't me": uses the link up so it can no longer be approved, and
+// tells the device that asked for it. Body: { token, purpose }.
+
+router.post('/magic-link/decline', async (req, res, next) => {
+  try {
+    const { token } = req.body as { token?: string };
+    const purpose = parsePurpose((req.body as { purpose?: unknown }).purpose);
+    if (!token || !purpose) {
+      res.status(400).json({ error: { message: 'token and purpose are required', code: 'VALIDATION_ERROR' } });
+      return;
+    }
+    try {
+      await verifyToken(token, purpose);
+    } catch (err) {
+      tokenError(res, err, purpose);
+      return;
+    }
+    await markDeclined(token).catch(() => {});
+    res.json({ data: { declined: true } });
   } catch (err) {
     next(err);
   }

@@ -259,7 +259,7 @@ router.put('/profile', requireCustomerAuth, async (req, res, next) => {
 
     if (cleanPhone) {
       const { rows: taken } = await pool.query(
-        'SELECT 1 FROM customers WHERE phone = $1 AND id <> $2 LIMIT 1',
+        'SELECT 1 FROM customers WHERE phone = $1 AND phone_verified AND id <> $2 LIMIT 1',
         [cleanPhone, req.customer!.id],
       );
       if (taken.length > 0) {

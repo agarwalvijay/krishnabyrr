@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '@/lib/api';
 
-type PollStatus = 'pending' | 'approved' | 'expired';
+type PollStatus = 'pending' | 'approved' | 'declined' | 'expired';
 
 interface PollData {
   status:  PollStatus;
@@ -35,7 +35,7 @@ export default function PairingWaiter({
   onResend,
   onSkip,
   title       = "Check WhatsApp on your phone",
-  subtitle    = "We've sent a tap-to-confirm link. Once you tap it, this page will continue automatically.",
+  subtitle    = "We've sent a link. Tap it, then tap Approve, and this page will continue automatically.",
   resendLabel = 'Resend link',
   skipLabel,
 }: Props) {
@@ -60,8 +60,8 @@ export default function PairingWaiter({
           onApproved(data.payload);
           return;
         }
-        if (data.status === 'expired') {
-          setStatus('expired');
+        if (data.status === 'expired' || data.status === 'declined') {
+          setStatus(data.status);
           return;
         }
         // still pending — schedule next poll
@@ -135,6 +135,31 @@ export default function PairingWaiter({
             ✓
           </div>
           <p className="text-sm" style={{ color: 'var(--kb-muted)' }}>Confirmed. Continuing…</p>
+        </>
+      )}
+
+      {status === 'declined' && (
+        <>
+          <div
+            className="w-14 h-14 mx-auto rounded-full flex items-center justify-center text-2xl"
+            style={{ background: 'rgba(192,57,43,0.08)', color: 'var(--kb-error)' }}
+          >
+            ✕
+          </div>
+          <h2 className="text-base font-semibold" style={{ color: 'var(--kb-charcoal)' }}>Request declined</h2>
+          <p className="text-sm" style={{ color: 'var(--kb-muted)' }}>
+            The person with that WhatsApp number said this request wasn&apos;t theirs. Check the number is yours and try again.
+          </p>
+          {onResend && (
+            <button
+              type="button"
+              onClick={onResend}
+              className="px-4 py-2 rounded-xl text-white text-sm font-medium"
+              style={{ background: 'var(--kb-teal)' }}
+            >
+              {resendLabel}
+            </button>
+          )}
         </>
       )}
 

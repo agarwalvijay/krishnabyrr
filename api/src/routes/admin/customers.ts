@@ -153,16 +153,18 @@ router.patch('/:id', requireAuth, async (req, res, next) => {
       const normalPhone = phone.replace(/\D/g, '').slice(-10) || null;
       if (normalPhone) {
         const { rowCount } = await pool.query(
-          'SELECT id FROM customers WHERE phone = $1 AND id != $2', [normalPhone, id]
+          // Only a verified owner holds a number; unverified listings may repeat.
+          'SELECT id FROM customers WHERE phone = $1 AND phone_verified AND id != $2', [normalPhone, id]
         );
         if (rowCount && rowCount > 0) {
           res.status(409).json({ error: { message: 'Phone already in use', code: 'PHONE_TAKEN' } });
           return;
         }
       }
-      setClauses.push(`phone = $${i}`);          params.push(normalPhone); i++;
-      // If phone changed, reset verification
-      setClauses.push(`phone_verified = false`);
+      // A different number is unverified until its owner proves it; the same
+      // number keeps its status. (SET expressions all read the old row.)
+      setClauses.push(`phone_verified = (phone_verified AND phone IS NOT DISTINCT FROM $${i}::varchar)`);
+      setClauses.push(`phone = $${i}::varchar`);   params.push(normalPhone); i++;
     }
 
     params.push(id);
