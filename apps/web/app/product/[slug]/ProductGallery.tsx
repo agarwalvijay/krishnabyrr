@@ -3,6 +3,7 @@
 import { useState, useRef } from 'react';
 import Image from 'next/image';
 import { imageUrl, type ProductImage } from '@/lib/api';
+import ProductMotion from './ProductMotion';
 
 interface Props {
   images: ProductImage[];
@@ -49,10 +50,16 @@ export default function ProductGallery({ images, productName, videoUrl }: Props)
   const [videoOpen, setVideoOpen]     = useState(false);
   const touchStartX = useRef<number | null>(null);
 
-  const selected = images[selectedIdx];
+  // With two or more photos, a pan-and-zoom "motion" slide follows them, at
+  // index images.length.
+  const hasMotion   = images.length > 1;
+  const slideCount  = images.length + (hasMotion ? 1 : 0);
+  const motionIdx   = images.length;
+  const showMotion  = hasMotion && selectedIdx === motionIdx;
+  const selected    = images[selectedIdx];
 
-  const goNext = () => setSelectedIdx(i => (i + 1) % images.length);
-  const goPrev = () => setSelectedIdx(i => (i - 1 + images.length) % images.length);
+  const goNext = () => setSelectedIdx(i => (i + 1) % slideCount);
+  const goPrev = () => setSelectedIdx(i => (i - 1 + slideCount) % slideCount);
 
   const handleTouchStart = (e: React.TouchEvent) => {
     touchStartX.current = e.touches[0].clientX;
@@ -85,7 +92,9 @@ export default function ProductGallery({ images, productName, videoUrl }: Props)
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
       >
-        {selected && (
+        {showMotion && <ProductMotion images={images} productName={productName} />}
+
+        {!showMotion && selected && (
           <Image
             src={imageUrl(selected.gcs_path)}
             alt={selected.alt_text ?? productName}
@@ -133,6 +142,19 @@ export default function ProductGallery({ images, productName, videoUrl }: Props)
                 aria-label={`Image ${i + 1}`}
               />
             ))}
+            {hasMotion && (
+              <button
+                onClick={() => setSelectedIdx(motionIdx)}
+                className="flex items-center"
+                aria-label="Motion view"
+              >
+                <svg viewBox="0 0 8 8" className={`w-2 h-2 transition-colors ${
+                  showMotion ? 'fill-white' : 'fill-white/40'
+                }`} aria-hidden>
+                  <path d="M1 0.5v7l6.5-3.5z" />
+                </svg>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -161,6 +183,31 @@ export default function ProductGallery({ images, productName, videoUrl }: Props)
               />
             </button>
           ))}
+
+          {/* Motion view thumbnail */}
+          {hasMotion && (
+            <button
+              onClick={() => setSelectedIdx(motionIdx)}
+              className={`relative w-[72px] h-[72px] rounded-lg overflow-hidden flex-shrink-0 border-2 transition-colors ${
+                showMotion ? 'border-kb-gold' : 'border-transparent hover:border-gray-200'
+              }`}
+              aria-label="Motion view"
+            >
+              <Image
+                src={imageUrl(images[0].gcs_path, 'tile')}
+                alt=""
+                fill
+                sizes="72px"
+                className="object-cover scale-110"
+              />
+              <span className="absolute inset-0 bg-black/25 flex flex-col items-center justify-center gap-0.5">
+                <svg className="w-4 h-4 fill-white" viewBox="0 0 24 24" aria-hidden>
+                  <path d="M8 5v14l11-7z" />
+                </svg>
+                <span className="text-[10px] font-medium text-white">Motion</span>
+              </span>
+            </button>
+          )}
 
           {/* Video thumbnail */}
           {videoUrl && (
