@@ -491,7 +491,20 @@ export default function ProductList() {
       setSelected(new Set());
       queryClient.invalidateQueries({ queryKey: ['admin-products'] });
     },
-    onError: () => toast.error('Bulk update failed'),
+    onError: (err: unknown) => toast.error(
+      (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message ?? 'Bulk update failed'),
+  });
+
+  // Clone: the server copies everything (photos included) into a new draft,
+  // which opens for renaming.
+  const cloneMutation = useMutation({
+    mutationFn: (id: string) => api.post(`/admin/products/${id}/clone`).then((r) => r.data.data as { id: string; name: string }),
+    onSuccess: (copy) => {
+      toast.success('Copied as a draft. Rename it and change what differs.');
+      queryClient.invalidateQueries({ queryKey: ['admin-products'] });
+      navigate(`/products/${copy.id}/edit`);
+    },
+    onError: () => toast.error('Could not clone the product'),
   });
 
   // Hard-delete (super_admin only) — wipes the product, every cascaded
@@ -701,10 +714,11 @@ export default function ProductList() {
             </button>
             {selected.size === 1 && (
               <button
-                onClick={() => navigate(`/products/new?cloneFrom=${[...selected][0]}`)}
-                className="px-3 py-1 rounded-md border text-xs font-medium hover:bg-white transition-colors text-kb-teal border-kb-teal/40"
+                onClick={() => cloneMutation.mutate([...selected][0])}
+                disabled={cloneMutation.isPending}
+                className="px-3 py-1 rounded-md border text-xs font-medium hover:bg-white transition-colors text-kb-teal border-kb-teal/40 disabled:opacity-50"
               >
-                Clone
+                {cloneMutation.isPending ? 'Cloning…' : 'Clone'}
               </button>
             )}
           </div>

@@ -233,10 +233,10 @@ router.post('/', requireAuth, async (req, res, next) => {
     }
 
     const data = parsed.data;
+    const blank = (v: string | null | undefined) => (v == null || v.trim() === '' ? null : v);
 
-    // Auto-generate slug if not provided, or validate uniqueness
-    const baseSlug = data.slug ?? toSlug(data.name);
-    const slug = await uniqueProductSlug(baseSlug);
+    // Slug from the given one (cleaned up) or from the name; always unique.
+    const slug = await uniqueProductSlug(toSlug(data.slug ?? data.name));
 
     // Auto-generate SKU if not provided
     const sku = data.sku ?? autoSku(data.name);
@@ -246,31 +246,42 @@ router.post('/', requireAuth, async (req, res, next) => {
          name, slug, sku, short_desc, description, care_instr,
          mrp, sale_price, cost_price, gst_rate, hsn_code,
          stock_qty, low_stock_threshold, oos_behavior,
-         meta_title, meta_desc, status
+         video_url, meta_title, meta_desc, status
        ) VALUES (
          $1, $2, $3, $4, $5, $6,
          $7, $8, $9, $10, $11,
          $12, $13, $14,
-         $15, $16, $17
+         $15, $16, $17, $18
        ) RETURNING *`,
       [
-        data.name, slug, sku, data.short_desc ?? null, null, null,
-        data.mrp, data.sale_price ?? null, data.cost_price ?? null,
-        data.gst_rate, null,
-        data.stock_qty, 2, 'show_sold_out',
-        null, null, data.status,
+        data.name, slug, sku, blank(data.short_desc), blank(data.description), blank(data.care_instr),
+        data.mrp ?? null, data.sale_price ?? null, data.cost_price ?? null,
+        data.gst_rate, blank(data.hsn_code),
+        data.stock_qty, data.low_stock_threshold, data.oos_behavior,
+        blank(data.video_url), blank(data.meta_title), blank(data.meta_desc), data.status,
       ]
     );
 
     res.status(201).json({ data: product });
   } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException & { code?: string }).code === '23505') {
-      res.status(409).json({ error: { message: 'SKU already exists', code: 'DUPLICATE_SKU' } });
-      return;
-    }
+    if (sendProductConstraintError(err, res)) return;
     next(err);
   }
 });
+
+/** Friendly answers for the products table's own rules; false if err is something else. */
+function sendProductConstraintError(err: unknown, res: import('express').Response): boolean {
+  const { code, constraint } = err as { code?: string; constraint?: string };
+  if (code === '23505' && constraint?.includes('sku')) {
+    res.status(409).json({ error: { message: 'SKU already exists', code: 'DUPLICATE_SKU' } });
+    return true;
+  }
+  if (code === '23514' && constraint === 'products_active_needs_mrp') {
+    res.status(422).json({ error: { message: 'Add the MRP before making the product active', code: 'PRICE_REQUIRED' } });
+    return true;
+  }
+  return false;
+}
 
 // ── PUT /api/admin/products/:id ───────────────────────────────────────────────
 router.put('/:id', requireAuth, async (req, res, next) => {
@@ -279,7 +290,7 @@ router.put('/:id', requireAuth, async (req, res, next) => {
 
     // Check exists
     const { rows: [existing] } = await pool.query(
-      'SELECT id, name, slug FROM products WHERE id = $1',
+      'SELECT id, name, slug, status FROM products WHERE id = $1',
       [id]
     );
     if (!existing) {
@@ -289,13 +300,18 @@ router.put('/:id', requireAuth, async (req, res, next) => {
 
     const body = req.body as Record<string, unknown>;
 
-    // If name changes and slug is not explicitly provided, regenerate slug
-    if (body.name && !body.slug) {
-      const baseSlug = toSlug(body.name as string);
-      body.slug = await uniqueProductSlug(baseSlug, id);
-    } else if (body.slug) {
-      body.slug = await uniqueProductSlug(toSlug(body.slug as string), id);
+    // Slug: an empty one means "from the name" (the admin form sends that while
+    // the slug follows the name). Without a slug, a draft's slug follows a new
+    // name too; a live product keeps its URL unless a slug is given.
+    const name = (body.name as string | undefined) ?? existing.name;
+    if (body.slug === '' || body.slug === null) {
+      body.slug = await uniqueProductSlug(toSlug(name), id);
+    } else if (typeof body.slug === 'string') {
+      body.slug = await uniqueProductSlug(toSlug(body.slug), id);
+    } else if (body.name && existing.status === 'draft') {
+      body.slug = await uniqueProductSlug(toSlug(name), id);
     }
+    if (body.mrp === '') body.mrp = null;
 
     const ALLOWED = [
       'name', 'slug', 'short_desc', 'description', 'care_instr',
@@ -330,7 +346,99 @@ router.put('/:id', requireAuth, async (req, res, next) => {
 
     res.json({ data: updated });
   } catch (err) {
+    if (sendProductConstraintError(err, res)) return;
     next(err);
+  }
+});
+
+// ── POST /api/admin/products/:id/clone ────────────────────────────────────────
+// A new draft that copies everything about the product: details, prices,
+// stock settings, SEO, categories, tags, collections, badges, related products
+// and photos. Photo files are copied too (removing a photo deletes its file, so
+// two products must never share one). Stock starts at 0 (it is a different
+// physical item), and the name gets " (copy)", so the slug follows the name
+// once it is renamed (see PUT).
+router.post('/:id/clone', requireAuth, async (req, res, next) => {
+  const copiedFiles: string[] = [];
+  const client = await pool.connect();
+  try {
+    const { id } = req.params;
+    const { rows: [src] } = await client.query('SELECT * FROM products WHERE id = $1', [id]);
+    if (!src) {
+      res.status(404).json({ error: { message: 'Product not found', code: 'NOT_FOUND' } });
+      return;
+    }
+
+    const name = `${src.name} (copy)`;
+    const slug = await uniqueProductSlug(toSlug(name));
+    let sku = autoSku(src.name);
+    for (let n = 2; (await client.query('SELECT 1 FROM products WHERE sku = $1', [sku])).rowCount; n++) {
+      sku = `${autoSku(src.name)}-${n}`;
+    }
+
+    await client.query('BEGIN');
+    const { rows: [copy] } = await client.query(
+      `INSERT INTO products (
+         name, slug, sku, short_desc, description, care_instr,
+         mrp, sale_price, cost_price, gst_rate, hsn_code,
+         track_inventory, stock_qty, low_stock_threshold, oos_behavior,
+         video_url, meta_title, meta_desc, status
+       )
+       SELECT $2, $3, $4, short_desc, description, care_instr,
+              mrp, sale_price, cost_price, gst_rate, hsn_code,
+              track_inventory, 0, low_stock_threshold, oos_behavior,
+              video_url, meta_title, meta_desc, 'draft'
+       FROM products WHERE id = $1
+       RETURNING *`,
+      [id, name, slug, sku]
+    );
+
+    await client.query(
+      `INSERT INTO product_categories (product_id, category_id)
+       SELECT $2, category_id FROM product_categories WHERE product_id = $1`, [id, copy.id]);
+    await client.query(
+      `INSERT INTO product_tags (product_id, tag_id)
+       SELECT $2, tag_id FROM product_tags WHERE product_id = $1`, [id, copy.id]);
+    await client.query(
+      `INSERT INTO collection_products (collection_id, product_id)
+       SELECT collection_id, $2 FROM collection_products WHERE product_id = $1`, [id, copy.id]);
+    await client.query(
+      `INSERT INTO product_badges (product_id, badge_id)
+       SELECT $2, badge_id FROM product_badges WHERE product_id = $1`, [id, copy.id]);
+    await client.query(
+      `INSERT INTO related_products (product_id, related_id, type, display_order)
+       SELECT $2, related_id, type, display_order FROM related_products
+       WHERE product_id = $1 AND related_id <> $2`, [id, copy.id]);
+
+    const { rows: images } = await client.query(
+      'SELECT * FROM product_images WHERE product_id = $1 ORDER BY display_order', [id]);
+    for (const img of images) {
+      if (!fs.existsSync(img.gcs_path)) {
+        console.warn(`[clone] photo file missing, not copied: ${img.gcs_path}`);
+        continue;
+      }
+      const target = path.join(UPLOAD_DIR, `${randomUUID()}${path.extname(img.gcs_path) || '.webp'}`);
+      await fs.promises.copyFile(img.gcs_path, target);
+      copiedFiles.push(target);
+      if (img.gcs_path.endsWith('.webp') && fs.existsSync(tilePathFor(img.gcs_path))) {
+        await fs.promises.copyFile(tilePathFor(img.gcs_path), tilePathFor(target));
+        copiedFiles.push(tilePathFor(target));
+      }
+      await client.query(
+        `INSERT INTO product_images (product_id, gcs_path, alt_text, display_order, is_primary)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [copy.id, target, img.alt_text, img.display_order, img.is_primary]
+      );
+    }
+    await client.query('COMMIT');
+
+    res.status(201).json({ data: copy });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    for (const f of copiedFiles) fs.promises.unlink(f).catch(() => {});
+    next(err);
+  } finally {
+    client.release();
   }
 });
 

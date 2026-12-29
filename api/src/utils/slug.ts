@@ -1,12 +1,31 @@
 import pool from '../db/client';
 
+/** Longest slug we generate; a longer name is cut at a word boundary. */
+const MAX_SLUG = 60;
+
+/**
+ * URL slug from a name: "Navy Blue Maheshwari Silk Suit" -> "navy-blue-maheshwari-silk-suit".
+ * Accents are folded ("Chikankārī" -> "chikankari"), "&" reads as "and",
+ * apostrophes vanish ("Women's" -> "womens"), anything else becomes a single
+ * hyphen, and long names are cut at the last whole word within MAX_SLUG.
+ * Returns '' when nothing usable is left (e.g. a name only in Devanagari);
+ * the unique* helpers then fall back to a generic word.
+ *
+ * Keep in step with apps/admin/src/lib/slug.ts, which previews it while typing.
+ */
 export function toSlug(text: string): string {
-  return text
+  const slug = text
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/[^\w\s-]/g, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '');
+    .replace(/&/g, ' and ')
+    .replace(/['\u2019]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (slug.length <= MAX_SLUG) return slug;
+  const cut = slug.slice(0, MAX_SLUG + 1);
+  const lastBreak = cut.lastIndexOf('-');
+  return (lastBreak >= 20 ? cut.slice(0, lastBreak) : slug.slice(0, MAX_SLUG)).replace(/-+$/, '');
 }
 
 /**
@@ -18,6 +37,7 @@ export async function uniqueProductSlug(
   base: string,
   excludeId?: string
 ): Promise<string> {
+  base = base || 'product';
   let slug = base;
   let n = 1;
   while (true) {
@@ -37,6 +57,7 @@ export async function uniqueCategorySlug(
   base: string,
   excludeId?: string
 ): Promise<string> {
+  base = base || 'category';
   let slug = base;
   let n = 1;
   while (true) {
@@ -56,6 +77,7 @@ export async function uniqueCollectionSlug(
   base: string,
   excludeId?: string
 ): Promise<string> {
+  base = base || 'collection';
   let slug = base;
   let n = 1;
   while (true) {

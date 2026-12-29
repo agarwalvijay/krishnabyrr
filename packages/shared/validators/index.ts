@@ -44,14 +44,23 @@ export const ProductSchema = z.object({
   // slug and sku are auto-generated server-side if not provided
   slug: z.preprocess((v) => (v === '' || v == null ? undefined : v), z.string().min(1).max(255).regex(/^[a-z0-9-]+$/).optional()),
   sku: z.preprocess((v) => (v === '' || v == null ? undefined : v), z.string().min(1).max(100).optional()),
-  short_desc: z.string().optional(),
-  description: z.string().optional(),
-  care_instr: z.string().optional(),
-  mrp: z.number().positive(),
+  short_desc: z.string().nullable().optional(),
+  description: z.string().nullable().optional(),
+  care_instr: z.string().nullable().optional(),
+  // A draft may be saved before it has a price; going live needs one (below).
+  mrp: z.number().positive().nullable().optional(),
   sale_price: z.number().positive().nullable().optional(),
   cost_price: z.number().positive().nullable().optional(),
   gst_rate: z.number().min(0).max(28).default(5),
   hsn_code: z.string().nullable().optional(),
   stock_qty: z.number().int().min(0).default(0),
+  low_stock_threshold: z.number().int().min(0).default(2),
+  oos_behavior: z.enum(['show_sold_out', 'hide']).default('show_sold_out'),
+  video_url: z.string().nullable().optional(),
+  meta_title: z.string().nullable().optional(),
+  meta_desc: z.string().nullable().optional(),
   status: z.enum(['draft', 'active', 'archived']).default('draft'),
+}).refine((p) => p.status !== 'active' || p.mrp != null, {
+  message: 'Add the MRP before making the product active',
+  path: ['mrp'],
 });

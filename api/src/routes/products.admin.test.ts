@@ -70,9 +70,15 @@ describe('Admin product endpoints', () => {
     const res = await request(app)
       .post('/api/admin/products')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ name: 'Missing MRP product' }); // mrp is required
+      .send({ name: 'Missing MRP product', status: 'active' }); // a live product needs an MRP
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe('VALIDATION_ERROR');
+
+    const noName = await request(app)
+      .post('/api/admin/products')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ mrp: 1000 });
+    expect(noName.status).toBe(422);
   });
 
   test('PUT /api/admin/products/:id updates only provided fields', async () => {
