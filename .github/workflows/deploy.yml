@@ -386,6 +386,35 @@ jobs:
             pm2 list
           ENDSSH
 
+      # ── 6b. Refresh storefront pages ────────────────────────────────────────
+      # `next build` runs without the API, so the pages it prerenders (home,
+      # shop, ...) carry no products. Left alone, those empty pages are served
+      # until their cache expires, up to an hour after every deploy. Once the
+      # API answers again, ask the storefront to re-render everything, then
+      # load the home page so the first visitor gets a full one.
+      - name: Refresh storefront pages
+        run: |
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no "${{ secrets.GCP_HOST }}" bash <<'ENDSSH'
+            set -e
+            for i in $(seq 1 30); do
+              curl -sf -o /dev/null http://localhost:3001/api/health && break
+              sleep 2
+            done
+            curl -sf -o /dev/null http://localhost:3001/api/health || { echo "API not answering"; exit 1; }
+            SECRET=$(grep '^REVALIDATE_SECRET=' ~/krishnabyrr/api/.env | cut -d= -f2- | tr -d '\r')
+            for i in $(seq 1 10); do
+              curl -sf -X POST http://localhost:3000/api/revalidate \
+                -H 'Content-Type: application/json' -d "{\"secret\":\"${SECRET}\"}" && break
+              sleep 3
+            done
+            echo
+            for path in / /shop; do
+              curl -s -o /dev/null http://localhost:3000${path}; sleep 2
+              links=$(curl -s http://localhost:3000${path} | grep -o 'href="/product/' | wc -l)
+              echo "  ${path}: ${links} product links"
+            done
+          ENDSSH
+
       # ── 7. Warm ISR cache (opt-in via workflow_dispatch input) ───────────────
       # Skipped by default since image processing happens at upload, so cold
       # SSR is now ~1s — acceptable for the first visitor. Enable when you

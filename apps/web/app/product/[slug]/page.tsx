@@ -400,7 +400,7 @@ export default async function ProductDetailPage({ params }: { params: Params }) 
           <div className="flex gap-4 overflow-x-auto pb-2 lg:grid lg:grid-cols-4 lg:overflow-visible">
             {relatedSimilar.map(p => (
               <div key={p.id} className="min-w-[180px] lg:min-w-0 flex-shrink-0 lg:flex-shrink">
-                <ProductCard product={p} showQuickView={false} />
+                <ProductCard product={p} />
               </div>
             ))}
           </div>
@@ -414,7 +414,7 @@ export default async function ProductDetailPage({ params }: { params: Params }) 
           <div className="flex gap-4 overflow-x-auto pb-2 lg:grid lg:grid-cols-3 lg:overflow-visible">
             {relatedLook.map(p => (
               <div key={p.id} className="min-w-[180px] lg:min-w-0 flex-shrink-0 lg:flex-shrink">
-                <ProductCard product={p} showQuickView={false} />
+                <ProductCard product={p} />
               </div>
             ))}
           </div>

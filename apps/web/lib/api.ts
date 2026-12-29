@@ -220,8 +220,12 @@ export function imageUrl(
 }
 
 /** Format a number as Indian rupees: ₹1,23,456 */
-export function formatINR(n: number): string {
-  return '₹' + n.toLocaleString('en-IN');
+export function formatINR(n: number | string): string {
+  // Postgres numeric columns arrive as strings ("3850.00"); a string's
+  // toLocaleString returns it unchanged, so convert first: ₹3,850.
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '₹' + String(n);
+  return '₹' + v.toLocaleString('en-IN', { maximumFractionDigits: 2 });
 }
 
 /** Discount percentage, rounded */

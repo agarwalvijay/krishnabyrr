@@ -75,10 +75,6 @@ h1, h2, h3 {
   .product-card-image:hover img.secondary-img {
     opacity: 1 !important;
   }
-  .product-card-image:hover .quick-view-btn {
-    transform: translateY(0);
-    opacity: 1;
-  }
 }
 
 /* ── Accordion (details/summary) ─────────────────────────────── */
