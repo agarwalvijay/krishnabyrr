@@ -5,6 +5,7 @@ import { useForm } from 'react-hook-form';
 import toast from 'react-hot-toast';
 import AdminLayout from '../../components/Layout/AdminLayout';
 import { api, imageUrl } from '../../lib/api';
+import ProductSectionForm, { type ProductSectionPayload } from './ProductSectionForm';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -31,19 +32,6 @@ interface BannerPayload {
   height?: BannerHeight;
 }
 
-interface ProductSectionPayload {
-  heading: string;
-  source_type?: 'collection' | 'tag_filter' | 'latest';
-  source_id?: string;
-  collection_slug?: string;   // kept for backward compat / web app
-  tag_group?: string;
-  tag_value?: string;
-  editorial_text?: string;
-  limit?: number;
-  view_all_url?: string;
-  show_view_all?: boolean;
-  layout?: 'grid' | 'asymmetric';
-}
 
 interface CollectionItem {
   id: string;
@@ -532,272 +520,6 @@ function BannerForm({
   );
 }
 
-// ── FIX 4: Product Section Form ───────────────────────────────────────────────
-
-interface ProductSectionFormValues {
-  heading: string;
-  editorial_text: string;
-  view_all_url: string;
-}
-
-function ProductSectionForm({
-  defaultValues,
-  onSave,
-  isSaving,
-  collections,
-  tagsData,
-}: {
-  defaultValues: Partial<ProductSectionPayload>;
-  onSave: (payload: ProductSectionPayload) => void;
-  isSaving: boolean;
-  collections: CollectionItem[];
-  tagsData: Record<string, TagGroupData>;
-}) {
-  const { register, handleSubmit, setValue } = useForm<ProductSectionFormValues>({
-    defaultValues: {
-      heading:        defaultValues.heading        ?? '',
-      editorial_text: defaultValues.editorial_text ?? '',
-      view_all_url:   defaultValues.view_all_url   ?? '',
-    },
-  });
-
-  const [sourceType, setSourceType] = useState<'collection' | 'tag_filter' | 'latest'>(
-    defaultValues.source_type ?? 'collection'
-  );
-  const [sourceId, setSourceId]   = useState<string>(defaultValues.source_id ?? '');
-  const [tagGroup, setTagGroup]   = useState<string>(defaultValues.tag_group ?? '');
-  const [tagValue, setTagValue]   = useState<string>(defaultValues.tag_value ?? '');
-  const [limit, setLimit]         = useState<number>(defaultValues.limit ?? 8);
-  const [showViewAll, setShowViewAll] = useState<boolean>(defaultValues.show_view_all ?? true);
-  const [layout, setLayout]       = useState<'grid' | 'asymmetric'>(defaultValues.layout ?? 'grid');
-
-  // Auto-populate view_all_url when source selection changes
-  useEffect(() => {
-    if (sourceType === 'latest') {
-      setValue('view_all_url', '/shop?sort=newest');
-    } else if (sourceType === 'collection' && sourceId) {
-      const col = collections.find((c) => c.id === sourceId);
-      if (col) setValue('view_all_url', `/shop?collection=${col.slug}`);
-    } else if (sourceType === 'tag_filter' && tagGroup && tagValue) {
-      setValue('view_all_url', `/shop?${tagGroup}=${encodeURIComponent(tagValue)}`);
-    }
-  }, [sourceType, sourceId, tagGroup, tagValue, collections, setValue]);
-
-  const handleLayoutChange = (next: 'grid' | 'asymmetric') => {
-    setLayout(next);
-    if (next === 'asymmetric') setLimit(5);
-  };
-
-  const filterGroups = Object.entries(tagsData).filter(([, g]) => g.is_filter);
-  const selectedGroupTags = tagGroup ? (tagsData[tagGroup]?.tags ?? []) : [];
-
-  const onSubmit = (values: ProductSectionFormValues) => {
-    const selectedCollection = sourceType === 'collection'
-      ? collections.find((c) => c.id === sourceId)
-      : undefined;
-
-    const payload: ProductSectionPayload = {
-      heading:         values.heading,
-      source_type:     sourceType,
-      source_id:       sourceType === 'collection' ? sourceId : undefined,
-      collection_slug: selectedCollection?.slug,
-      tag_group:       sourceType === 'tag_filter' ? tagGroup : undefined,
-      tag_value:       sourceType === 'tag_filter' ? tagValue : undefined,
-      editorial_text:  values.editorial_text || undefined,
-      limit,
-      view_all_url:    showViewAll ? (values.view_all_url || undefined) : undefined,
-      show_view_all:   showViewAll,
-      layout,
-    };
-    onSave(payload);
-  };
-
-  return (
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-      {/* Heading */}
-      <div>
-        <label className="block text-xs text-kb-muted mb-1">Section Heading *</label>
-        <input
-          {...register('heading', { required: true })}
-          className={inputCls}
-          placeholder="Featured Silks"
-        />
-      </div>
-
-      {/* Source type toggle */}
-      <div>
-        <label className="block text-xs text-kb-muted mb-2">Products Source</label>
-        <div className="grid grid-cols-3 gap-2">
-          {([
-            { value: 'collection',  label: 'Collection',       desc: 'Curated list'    },
-            { value: 'tag_filter',  label: 'Tag Filter',       desc: 'Dynamic filter'  },
-            { value: 'latest',      label: 'Latest Arrivals',  desc: 'Newest products' },
-          ] as const).map((st) => (
-            <button
-              key={st.value}
-              type="button"
-              onClick={() => setSourceType(st.value)}
-              className={[
-                'py-3 px-3 rounded-lg border text-left transition-colors',
-                sourceType === st.value
-                  ? 'border-kb-teal bg-teal-50 text-kb-teal'
-                  : 'border-gray-200 text-kb-muted hover:border-gray-300',
-              ].join(' ')}
-            >
-              <div className="text-sm font-medium">{st.label}</div>
-              <div className="text-xs mt-0.5 opacity-70">{st.desc}</div>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Collection dropdown */}
-      {sourceType === 'collection' && (
-        <div>
-          <label className="block text-xs text-kb-muted mb-1">Collection *</label>
-          <select
-            value={sourceId}
-            onChange={(e) => setSourceId(e.target.value)}
-            className={inputCls}
-          >
-            <option value="">Select collection…</option>
-            {collections.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({c.product_count} products)
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
-
-      {/* Tag filter cascading selects */}
-      {sourceType === 'tag_filter' && (
-        <div className="space-y-2">
-          <div>
-            <label className="block text-xs text-kb-muted mb-1">Tag Group *</label>
-            <select
-              value={tagGroup}
-              onChange={(e) => { setTagGroup(e.target.value); setTagValue(''); }}
-              className={inputCls}
-            >
-              <option value="">Select group…</option>
-              {filterGroups.map(([name, g]) => (
-                <option key={name} value={name}>{g.label}</option>
-              ))}
-            </select>
-          </div>
-          {tagGroup && (
-            <div>
-              <label className="block text-xs text-kb-muted mb-1">Tag Value *</label>
-              <select
-                value={tagValue}
-                onChange={(e) => setTagValue(e.target.value)}
-                className={inputCls}
-              >
-                <option value="">Select value…</option>
-                {selectedGroupTags.map((t) => (
-                  <option key={t.id} value={t.value}>{t.value}</option>
-                ))}
-              </select>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Editorial text */}
-      <div>
-        <label className="block text-xs text-kb-muted mb-1">Editorial Text (optional)</label>
-        <textarea
-          {...register('editorial_text')}
-          rows={2}
-          className={inputCls}
-          placeholder="A short description shown above the products…"
-        />
-      </div>
-
-      {/* Layout picker */}
-      <div>
-        <label className="block text-xs text-kb-muted mb-2">Layout</label>
-        <div className="grid grid-cols-2 gap-2">
-          {([
-            { value: 'grid',       label: 'Grid',       desc: '2–4 col product grid' },
-            { value: 'asymmetric', label: 'Asymmetric', desc: 'Hero + sidebar + 3 items' },
-          ] as const).map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              onClick={() => handleLayoutChange(opt.value)}
-              className={[
-                'py-3 px-3 rounded-lg border text-left transition-colors',
-                layout === opt.value
-                  ? 'border-kb-teal bg-teal-50 text-kb-teal'
-                  : 'border-gray-200 text-kb-muted hover:border-gray-300',
-              ].join(' ')}
-            >
-              <div className="text-sm font-medium">{opt.label}</div>
-              <div className="text-xs mt-0.5 opacity-70">{opt.desc}</div>
-            </button>
-          ))}
-        </div>
-        {layout === 'asymmetric' && (
-          <p className="text-xs text-kb-muted mt-1.5">Asymmetric layout always shows 5 products.</p>
-        )}
-      </div>
-
-      {/* Max products — hidden for asymmetric (fixed at 5) */}
-      {layout === 'grid' && (
-      <div>
-        <label className="block text-xs text-kb-muted mb-2">Max Products</label>
-        <div className="flex gap-4">
-          {[4, 8].map((n) => (
-            <label key={n} className="flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="radio"
-                checked={limit === n}
-                onChange={() => setLimit(n)}
-                className="accent-kb-teal"
-              />
-              <span className="text-sm text-kb-charcoal">{n}</span>
-            </label>
-          ))}
-        </div>
-      </div>
-      )}
-
-      {/* View All URL */}
-      <div>
-        <div className="flex items-center justify-between mb-1">
-          <label className="text-xs text-kb-muted">View All URL</label>
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={showViewAll}
-              onChange={(e) => setShowViewAll(e.target.checked)}
-              className="accent-kb-teal"
-            />
-            <span className="text-xs text-kb-muted">Show link</span>
-          </label>
-        </div>
-        {showViewAll && (
-          <input
-            {...register('view_all_url')}
-            className={inputCls}
-            placeholder="/shop?fabric=Silk"
-          />
-        )}
-      </div>
-
-      <button
-        type="submit"
-        disabled={isSaving}
-        className="w-full px-4 py-2.5 bg-kb-teal text-white text-sm font-medium rounded-lg hover:opacity-90 disabled:opacity-50"
-      >
-        {isSaving ? 'Saving…' : 'Save Block'}
-      </button>
-    </form>
-  );
-}
-
 // ── FIX 7: Slide-Over with parallel data loading ──────────────────────────────
 
 function BlockSlideOver({
@@ -965,6 +687,7 @@ function BlockSlideOver({
               isSaving={isSaving}
               collections={collections}
               tagsData={tags}
+              categories={categories}
             />
           )}
         </div>
@@ -994,11 +717,12 @@ function BlockCard({
     : null;
 
   const sourceLabel = block.type === 'product_section'
-    ? block.source_collection
-      ? block.source_collection.name
-      : pp.tag_group && pp.tag_value
-        ? `${pp.tag_group}: ${pp.tag_value}`
-        : pp.collection_slug ?? '—'
+    ? pp.source_label
+      ?? (block.source_collection
+        ? block.source_collection.name
+        : pp.tag_group && pp.tag_value
+          ? `${pp.tag_group}: ${pp.tag_value}`
+          : pp.source_type === 'latest' ? 'Latest arrivals' : pp.collection_slug ?? '—')
     : null;
 
   return (

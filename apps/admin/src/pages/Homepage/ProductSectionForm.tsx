@@ -1,0 +1,461 @@
+import { useState, useEffect, useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useForm } from 'react-hook-form';
+import { api } from '../../lib/api';
+
+/**
+ * A homepage product section and where its products come from:
+ *   filter  — any mix of categories, collections, tags (any group) and badges.
+ *             Within one kind any may match; across kinds all must, like the
+ *             shop filters. E.g. Suits + Sarees with Silk = silk suits and
+ *             silk sarees.
+ *   picked  — products chosen one by one, shown in that order.
+ *   latest  — newest products.
+ * 'collection' and 'tag_filter' are the older single-source kinds; the
+ * storefront still shows them, and this form opens them as 'filter'.
+ */
+export interface SectionFilter {
+  categories?: string[];   // slugs
+  collections?: string[];  // slugs
+  tags?: string[];         // tag ids
+  badges?: string[];       // badge names
+  on_sale?: boolean;
+  in_stock?: boolean;
+}
+
+export interface ProductSectionPayload {
+  heading: string;
+  source_type?: 'filter' | 'picked' | 'latest' | 'collection' | 'tag_filter';
+  filter?: SectionFilter;
+  sort?: string;
+  product_ids?: string[];
+  /** Short description of the source for the block list, made on save. */
+  source_label?: string;
+  // Older single-source fields, read when converting.
+  source_id?: string;
+  collection_slug?: string;
+  tag_group?: string;
+  tag_value?: string;
+  editorial_text?: string;
+  limit?: number;
+  view_all_url?: string;
+  show_view_all?: boolean;
+  layout?: 'grid' | 'asymmetric';
+}
+
+interface Named { id: string; name: string; slug: string }
+interface Category extends Named { parent_id?: string | null }
+interface TagGroup { label: string; is_filter: boolean; tags: Array<{ id: string; value: string; group_name: string }> }
+interface Badge { id: string; name: string; hex_color?: string; text_color?: string }
+interface PickedProduct { id: string; name: string }
+
+const inputCls = 'w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none';
+
+const SORTS = [
+  { value: 'newest',       label: 'Newest first' },
+  { value: 'price_asc',    label: 'Price: low to high' },
+  { value: 'price_desc',   label: 'Price: high to low' },
+  { value: 'discount_pct', label: 'Biggest discount' },
+];
+
+const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+
+function Chips<T>({ items, selected, onToggle, keyOf, labelOf, indentOf }: {
+  items: T[];
+  selected: string[];
+  onToggle: (key: string) => void;
+  keyOf: (t: T) => string;
+  labelOf: (t: T) => string;
+  indentOf?: (t: T) => boolean;
+}) {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {items.map((t) => {
+        const k = keyOf(t);
+        const on = selected.includes(k);
+        return (
+          <button
+            key={k}
+            type="button"
+            onClick={() => onToggle(k)}
+            className={`px-2.5 py-1 rounded-full text-xs border transition-colors ${
+              on ? 'bg-kb-teal text-white border-kb-teal' : 'bg-white text-kb-muted border-gray-200 hover:border-kb-teal hover:text-kb-teal'
+            }`}
+          >
+            {indentOf?.(t) ? '↳ ' : ''}{labelOf(t)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function FilterRow({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <p className="text-xs font-medium text-kb-charcoal mb-1.5">{title}</p>
+      {children}
+    </div>
+  );
+}
+
+export default function ProductSectionForm({
+  defaultValues,
+  onSave,
+  isSaving,
+  collections,
+  tagsData,
+  categories,
+}: {
+  defaultValues: Partial<ProductSectionPayload>;
+  onSave: (payload: ProductSectionPayload) => void;
+  isSaving: boolean;
+  collections: Array<Named & { product_count?: number }>;
+  tagsData: Record<string, TagGroup>;
+  categories: Category[];
+}) {
+  const { register, handleSubmit, setValue } = useForm<{ heading: string; editorial_text: string; view_all_url: string }>({
+    defaultValues: {
+      heading:        defaultValues.heading        ?? '',
+      editorial_text: defaultValues.editorial_text ?? '',
+      view_all_url:   defaultValues.view_all_url   ?? '',
+    },
+  });
+
+  const { data: badges = [] } = useQuery<Badge[]>({
+    queryKey: ['admin-badges'],
+    queryFn: () => api.get('/admin/badges').then((r) => r.data.data ?? []),
+    staleTime: 5 * 60 * 1000,
+  });
+
+  // Open older single-source sections as a filter with that one thing in it.
+  const initialFilter = useMemo<SectionFilter>(() => {
+    const d = defaultValues;
+    if (d.source_type === 'filter') return d.filter ?? {};
+    if (d.source_type === 'tag_filter' && d.tag_group && d.tag_value) {
+      const tag = tagsData[d.tag_group]?.tags.find((t) => t.value === d.tag_value);
+      return tag ? { tags: [tag.id] } : {};
+    }
+    if (d.source_type === 'collection' || (!d.source_type && d.collection_slug)) {
+      const slug = collections.find((c) => c.id === d.source_id)?.slug ?? d.collection_slug;
+      return slug ? { collections: [slug] } : {};
+    }
+    return {};
+  }, [defaultValues, tagsData, collections]);
+
+  const [sourceType, setSourceType] = useState<'filter' | 'picked' | 'latest'>(
+    defaultValues.source_type === 'latest' || defaultValues.source_type === 'picked' ? defaultValues.source_type : 'filter'
+  );
+  const [cats, setCats]       = useState<string[]>(initialFilter.categories ?? []);
+  const [cols, setCols]       = useState<string[]>(initialFilter.collections ?? []);
+  const [tagIds, setTagIds]   = useState<string[]>(initialFilter.tags ?? []);
+  const [badgeNames, setBadgeNames] = useState<string[]>(initialFilter.badges ?? []);
+  const [onSale, setOnSale]   = useState<boolean>(initialFilter.on_sale ?? false);
+  const [inStock, setInStock] = useState<boolean>(initialFilter.in_stock ?? false);
+  const [sort, setSort]       = useState<string>(defaultValues.sort ?? 'newest');
+  const [picked, setPicked]   = useState<PickedProduct[]>([]);
+  const [search, setSearch]   = useState('');
+  const [limit, setLimit]     = useState<number>(defaultValues.limit ?? 8);
+  const [showViewAll, setShowViewAll] = useState<boolean>(defaultValues.show_view_all ?? true);
+  const [layout, setLayout]   = useState<'grid' | 'asymmetric'>(defaultValues.layout ?? 'grid');
+
+  // Names for hand-picked products saved earlier.
+  useEffect(() => {
+    const ids = defaultValues.product_ids ?? [];
+    if (ids.length === 0) return;
+    api.get('/products', { params: { ids: ids.join(',') } }).then((r) => {
+      const byId = new Map((r.data.data as PickedProduct[]).map((p) => [p.id, p]));
+      setPicked(ids.map((id) => byId.get(id) ?? { id, name: 'No longer live' }));
+    }).catch(() => setPicked(ids.map((id) => ({ id, name: id.slice(0, 8) }))));
+  }, [defaultValues.product_ids]);
+
+  const filter: SectionFilter = {
+    ...(cats.length ? { categories: cats } : {}),
+    ...(cols.length ? { collections: cols } : {}),
+    ...(tagIds.length ? { tags: tagIds } : {}),
+    ...(badgeNames.length ? { badges: badgeNames } : {}),
+    ...(onSale ? { on_sale: true } : {}),
+    ...(inStock ? { in_stock: true } : {}),
+  };
+  const filterKey = JSON.stringify(filter);
+
+  // Live count of products the filter matches (live products only).
+  const [matchCount, setMatchCount] = useState<number | null>(null);
+  useEffect(() => {
+    if (sourceType !== 'filter') return;
+    const t = setTimeout(() => {
+      const f: SectionFilter = JSON.parse(filterKey);
+      const params: Record<string, string> = { limit: '1' };
+      if (f.categories)  params.category   = f.categories.join(',');
+      if (f.collections) params.collection = f.collections.join(',');
+      if (f.tags)        params.tags       = f.tags.join(',');
+      if (f.badges)      params.badge      = f.badges.join(',');
+      if (f.on_sale)     params.on_sale    = 'true';
+      if (f.in_stock)    params.in_stock   = 'true';
+      api.get('/products', { params }).then((r) => setMatchCount(r.data.meta?.total ?? r.data.data.length))
+        .catch(() => setMatchCount(null));
+    }, 300);
+    return () => clearTimeout(t);
+  }, [sourceType, filterKey]);
+
+  const { data: searchResults = [] } = useQuery<PickedProduct[]>({
+    queryKey: ['section-product-search', search],
+    queryFn: () => api.get('/admin/products', { params: { q: search, status: 'active', limit: 10 } })
+      .then((r) => r.data.data as PickedProduct[]),
+    enabled: sourceType === 'picked' && search.trim().length >= 2,
+  });
+
+  // Tags by id, for labels and the shop link.
+  const tagById = useMemo(() => {
+    const m = new Map<string, { group: string; value: string; is_filter: boolean }>();
+    for (const [group, g] of Object.entries(tagsData)) for (const t of g.tags) m.set(t.id, { group, value: t.value, is_filter: g.is_filter });
+    return m;
+  }, [tagsData]);
+
+  // Categories in tree order: each parent followed by its children.
+  const orderedCats = useMemo(() => {
+    const kids = new Map<string | null, Category[]>();
+    for (const c of categories) kids.set(c.parent_id ?? null, [...(kids.get(c.parent_id ?? null) ?? []), c]);
+    const out: Array<Category & { depth: number }> = [];
+    const walk = (parent: string | null, depth: number) => {
+      for (const c of kids.get(parent) ?? []) { out.push({ ...c, depth }); walk(c.id, depth + 1); }
+    };
+    walk(null, 0);
+    return out;
+  }, [categories]);
+
+  // "View all" goes to the shop with the same filter, where the shop can show it.
+  useEffect(() => {
+    if (sourceType === 'latest') { setValue('view_all_url', '/shop?sort=newest'); return; }
+    if (sourceType !== 'filter') return;
+    const f: SectionFilter = JSON.parse(filterKey);
+    const q = new URLSearchParams();
+    if (f.categories)  q.set('category', f.categories.join(','));
+    if (f.collections) q.set('collection', f.collections.join(','));
+    const byGroup = new Map<string, string[]>();
+    for (const id of f.tags ?? []) {
+      const t = tagById.get(id);
+      if (t?.is_filter) byGroup.set(t.group, [...(byGroup.get(t.group) ?? []), t.value]);
+    }
+    for (const [g, vals] of byGroup) q.set(g, vals.join(','));
+    if (f.badges)   q.set('badge', f.badges.join(','));
+    if (f.on_sale)  q.set('on_sale', 'true');
+    if (f.in_stock) q.set('in_stock', 'true');
+    if (sort !== 'newest') q.set('sort', sort);
+    setValue('view_all_url', `/shop${q.toString() ? `?${q}` : ''}`);
+  }, [sourceType, filterKey, sort, tagById, setValue]);
+
+  const sourceLabel = (): string => {
+    if (sourceType === 'latest') return 'Latest arrivals';
+    if (sourceType === 'picked') return `${picked.length} hand-picked`;
+    const parts = [
+      cats.map((s) => categories.find((c) => c.slug === s)?.name ?? s).join(', '),
+      cols.map((s) => collections.find((c) => c.slug === s)?.name ?? s).join(', '),
+      tagIds.map((id) => tagById.get(id)?.value ?? '').filter(Boolean).join(', '),
+      badgeNames.join(', '),
+      onSale ? 'On sale' : '',
+      inStock ? 'In stock' : '',
+    ].filter(Boolean);
+    return parts.length ? parts.join(' · ') : 'All products';
+  };
+
+  const onSubmit = (values: { heading: string; editorial_text: string; view_all_url: string }) => {
+    onSave({
+      heading:        values.heading,
+      source_type:    sourceType,
+      filter:         sourceType === 'filter' ? filter : undefined,
+      sort:           sourceType === 'filter' ? sort : undefined,
+      product_ids:    sourceType === 'picked' ? picked.map((p) => p.id) : undefined,
+      source_label:   sourceLabel(),
+      editorial_text: values.editorial_text || undefined,
+      limit:          layout === 'asymmetric' ? 5 : limit,
+      view_all_url:   showViewAll ? (values.view_all_url || undefined) : undefined,
+      show_view_all:  showViewAll,
+      layout,
+    });
+  };
+
+  const tagGroups = Object.entries(tagsData).filter(([, g]) => g.tags.length > 0);
+
+  return (
+    <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+      <div>
+        <label className="block text-xs text-kb-muted mb-1">Section Heading *</label>
+        <input {...register('heading', { required: true })} className={inputCls} placeholder="Featured Silks" />
+      </div>
+
+      <div>
+        <label className="block text-xs text-kb-muted mb-2">Products</label>
+        <div className="grid grid-cols-3 gap-2">
+          {([
+            { value: 'filter', label: 'Matching',        desc: 'Categories, collections, tags…' },
+            { value: 'picked', label: 'Hand-picked',     desc: 'Choose them one by one' },
+            { value: 'latest', label: 'Latest arrivals', desc: 'Newest products' },
+          ] as const).map((st) => (
+            <button
+              key={st.value}
+              type="button"
+              onClick={() => setSourceType(st.value)}
+              className={[
+                'py-3 px-3 rounded-lg border text-left transition-colors',
+                sourceType === st.value ? 'border-kb-teal bg-teal-50 text-kb-teal' : 'border-gray-200 text-kb-muted hover:border-gray-300',
+              ].join(' ')}
+            >
+              <div className="text-sm font-medium">{st.label}</div>
+              <div className="text-xs mt-0.5 opacity-70">{st.desc}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {sourceType === 'filter' && (
+        <div className="space-y-3 rounded-lg border border-gray-200 p-3">
+          <p className="text-xs text-kb-muted">
+            Pick as many as you like. Within a row any can match; across rows all must
+            (Suits + Sarees with Silk shows silk suits and silk sarees). Nothing picked shows all products.
+          </p>
+          {orderedCats.length > 0 && (
+            <FilterRow title="Categories (includes their subcategories)">
+              <Chips items={orderedCats} selected={cats} onToggle={(k) => setCats((l) => toggle(l, k))}
+                keyOf={(c) => c.slug} labelOf={(c) => c.name} indentOf={(c) => c.depth > 0} />
+            </FilterRow>
+          )}
+          {collections.length > 0 && (
+            <FilterRow title="Collections">
+              <Chips items={collections} selected={cols} onToggle={(k) => setCols((l) => toggle(l, k))}
+                keyOf={(c) => c.slug} labelOf={(c) => c.name} />
+            </FilterRow>
+          )}
+          {tagGroups.map(([group, g]) => (
+            <FilterRow key={group} title={g.label || group}>
+              <Chips items={g.tags} selected={tagIds} onToggle={(k) => setTagIds((l) => toggle(l, k))}
+                keyOf={(t) => t.id} labelOf={(t) => t.value} />
+            </FilterRow>
+          ))}
+          {badges.length > 0 && (
+            <FilterRow title="Badges">
+              <Chips items={badges} selected={badgeNames} onToggle={(k) => setBadgeNames((l) => toggle(l, k))}
+                keyOf={(b) => b.name} labelOf={(b) => b.name} />
+            </FilterRow>
+          )}
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="flex items-center gap-1.5 text-sm text-kb-charcoal cursor-pointer">
+              <input type="checkbox" checked={onSale} onChange={(e) => setOnSale(e.target.checked)} className="accent-kb-teal" />
+              On sale only
+            </label>
+            <label className="flex items-center gap-1.5 text-sm text-kb-charcoal cursor-pointer">
+              <input type="checkbox" checked={inStock} onChange={(e) => setInStock(e.target.checked)} className="accent-kb-teal" />
+              In stock only
+            </label>
+            <select value={sort} onChange={(e) => setSort(e.target.value)} className="border border-gray-200 rounded-md px-2 py-1 text-sm">
+              {SORTS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+            </select>
+          </div>
+          <p className={`text-sm font-medium ${matchCount === 0 ? 'text-kb-error' : 'text-kb-teal'}`}>
+            {matchCount === null ? 'Counting…' : `${matchCount} live product${matchCount === 1 ? '' : 's'} match`}
+          </p>
+        </div>
+      )}
+
+      {sourceType === 'picked' && (
+        <div className="space-y-3 rounded-lg border border-gray-200 p-3">
+          <input value={search} onChange={(e) => setSearch(e.target.value)} className={inputCls} placeholder="Search live products by name…" />
+          {search.trim().length >= 2 && (
+            <ul className="max-h-48 overflow-y-auto divide-y divide-gray-100 border border-gray-100 rounded-md">
+              {searchResults.filter((r) => !picked.some((p) => p.id === r.id)).map((r) => (
+                <li key={r.id} className="flex items-center justify-between px-3 py-1.5 text-sm">
+                  <span className="truncate">{r.name}</span>
+                  <button type="button" onClick={() => setPicked((l) => [...l, { id: r.id, name: r.name }])}
+                    className="text-xs font-medium text-kb-teal hover:underline flex-shrink-0 ml-2">Add</button>
+                </li>
+              ))}
+              {searchResults.length === 0 && <li className="px-3 py-2 text-xs text-kb-muted">No live products found</li>}
+            </ul>
+          )}
+          {picked.length === 0 ? (
+            <p className="text-xs text-kb-muted">No products yet. Search above and add them; they show in this order.</p>
+          ) : (
+            <ol className="space-y-1">
+              {picked.map((p, i) => (
+                <li key={p.id} className="flex items-center gap-2 text-sm bg-gray-50 rounded-md px-2 py-1">
+                  <span className="text-xs text-kb-muted w-4">{i + 1}</span>
+                  <span className="flex-1 truncate">{p.name}</span>
+                  <button type="button" disabled={i === 0} aria-label="Move up"
+                    onClick={() => setPicked((l) => { const n = [...l]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; return n; })}
+                    className="px-1 text-kb-muted disabled:opacity-30">↑</button>
+                  <button type="button" disabled={i === picked.length - 1} aria-label="Move down"
+                    onClick={() => setPicked((l) => { const n = [...l]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; return n; })}
+                    className="px-1 text-kb-muted disabled:opacity-30">↓</button>
+                  <button type="button" aria-label="Remove" onClick={() => setPicked((l) => l.filter((x) => x.id !== p.id))}
+                    className="px-1 text-kb-error">✕</button>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
+
+      <div>
+        <label className="block text-xs text-kb-muted mb-1">Editorial Text (optional)</label>
+        <textarea {...register('editorial_text')} rows={2} className={inputCls} placeholder="A short description shown above the products…" />
+      </div>
+
+      <div>
+        <label className="block text-xs text-kb-muted mb-2">Layout</label>
+        <div className="grid grid-cols-2 gap-2">
+          {([
+            { value: 'grid',       label: 'Grid',       desc: '2–4 col product grid' },
+            { value: 'asymmetric', label: 'Asymmetric', desc: 'Hero + sidebar + 3 items' },
+          ] as const).map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => { setLayout(opt.value); if (opt.value === 'asymmetric') setLimit(5); }}
+              className={[
+                'py-3 px-3 rounded-lg border text-left transition-colors',
+                layout === opt.value ? 'border-kb-teal bg-teal-50 text-kb-teal' : 'border-gray-200 text-kb-muted hover:border-gray-300',
+              ].join(' ')}
+            >
+              <div className="text-sm font-medium">{opt.label}</div>
+              <div className="text-xs mt-0.5 opacity-70">{opt.desc}</div>
+            </button>
+          ))}
+        </div>
+        {layout === 'asymmetric' && <p className="text-xs text-kb-muted mt-1.5">Asymmetric layout always shows 5 products.</p>}
+      </div>
+
+      {layout === 'grid' && (
+        <div>
+          <label className="block text-xs text-kb-muted mb-2">Max Products</label>
+          <div className="flex gap-4">
+            {[4, 8, 12].map((n) => (
+              <label key={n} className="flex items-center gap-1.5 cursor-pointer">
+                <input type="radio" checked={limit === n} onChange={() => setLimit(n)} className="accent-kb-teal" />
+                <span className="text-sm text-kb-charcoal">{n}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div>
+        <div className="flex items-center justify-between mb-1">
+          <label className="text-xs text-kb-muted">View All link</label>
+          <label className="flex items-center gap-1.5 cursor-pointer">
+            <input type="checkbox" checked={showViewAll} onChange={(e) => setShowViewAll(e.target.checked)} className="accent-kb-teal" />
+            <span className="text-xs text-kb-muted">Show link</span>
+          </label>
+        </div>
+        {showViewAll && <input {...register('view_all_url')} className={inputCls} placeholder="/shop?category=suits" />}
+      </div>
+
+      <button
+        type="submit"
+        disabled={isSaving || (sourceType === 'picked' && picked.length === 0)}
+        className="w-full px-4 py-2.5 bg-kb-teal text-white text-sm font-medium rounded-lg hover:opacity-90 disabled:opacity-50"
+      >
+        {isSaving ? 'Saving…' : 'Save Block'}
+      </button>
+    </form>
+  );
+}

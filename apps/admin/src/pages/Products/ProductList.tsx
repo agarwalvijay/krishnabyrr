@@ -57,6 +57,8 @@ function StockCell({ qty }: { qty: number }) {
 }
 
 function PriceCell({ mrp, salePrice }: { mrp: number; salePrice: number | null }) {
+  // Drafts may not have a price yet.
+  if (!Number.isFinite(mrp)) return <span className="text-xs text-kb-amber">No price yet</span>;
   if (salePrice && salePrice < mrp) {
     return (
       <div>

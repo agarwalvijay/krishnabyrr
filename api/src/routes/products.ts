@@ -56,6 +56,12 @@ const BADGES_SUB = `COALESCE(
   ), '[]'::json
 ) AS badges`;
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** "a, b,,c" -> ['a', 'b', 'c']; anything not a string -> []. */
+const csv = (v: unknown): string[] =>
+  typeof v === 'string' ? v.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 50) : [];
+
 const SORT_MAP: Record<string, string> = {
   newest: 'p.created_at DESC',
   price_asc: 'COALESCE(p.sale_price, p.mrp) ASC',
@@ -74,7 +80,6 @@ router.get('/', async (req, res, next) => {
     if (idsParam) {
       // Drop anything that is not a UUID: Postgres would otherwise fail the
       // ::uuid[] cast and the whole request would 500.
-      const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       const ids = idsParam.split(',').map(s => s.trim()).filter(s => UUID_RE.test(s)).slice(0, 100);
       if (ids.length === 0) {
         res.json({ data: [], meta: { total: 0, page: 1, limit: 100, pages: 0 } });
@@ -129,11 +134,13 @@ router.get('/', async (req, res, next) => {
     // the top of the final query (see `cte` assembly below) rather than
     // nested inside the EXISTS clause, which avoids any subtleties with
     // recursive CTEs inside correlated subqueries.
+    // ?category=slug or ?category=slug1,slug2: products in any of them or below.
     let cte = '';
-    if (category) {
+    const categorySlugs = csv(category);
+    if (categorySlugs.length > 0) {
       cte = `
         WITH RECURSIVE category_descendants AS (
-          SELECT id FROM categories WHERE slug = $${i}
+          SELECT id FROM categories WHERE slug = ANY($${i}::text[])
           UNION ALL
           SELECT c.id FROM categories c
             JOIN category_descendants cd ON c.parent_id = cd.id
@@ -144,7 +151,7 @@ router.get('/', async (req, res, next) => {
         WHERE pc2.product_id = p.id
           AND pc2.category_id IN (SELECT id FROM category_descendants)
       )`);
-      params.push(category); i++;
+      params.push(categorySlugs); i++;
     }
 
     // Badge filter: ?badge=name1,name2
@@ -162,7 +169,7 @@ router.get('/', async (req, res, next) => {
     }
 
     // Dynamic tag group filters: any query param whose key is a known tag group name
-    const NON_TAG_KEYS = new Set(['q', 'category', 'collection', 'badge', 'price_min', 'price_max', 'in_stock', 'on_sale', 'sort', 'page', 'limit', 'ids']);
+    const NON_TAG_KEYS = new Set(['q', 'category', 'collection', 'badge', 'tags', 'price_min', 'price_max', 'in_stock', 'on_sale', 'sort', 'page', 'limit', 'ids']);
     const { rows: tagGroupRows } = await pool.query<{ name: string }>(
       'SELECT name FROM tag_groups WHERE is_filter = TRUE'
     );
@@ -183,13 +190,35 @@ router.get('/', async (req, res, next) => {
       }
     }
 
-    if (collection) {
+    // ?tags=id1,id2: tags of any group, by id (homepage sections use this, so a
+    // section can use groups that are not shop filters). Tags of one group
+    // match any of them; different groups must all match, like the shop filters.
+    const tagIds = csv(query.tags).filter((s) => UUID_RE.test(s)).slice(0, 50);
+    if (tagIds.length > 0) {
+      const { rows: tagRows } = await pool.query<{ id: string; group_name: string }>(
+        'SELECT id, group_name FROM tags WHERE id = ANY($1::uuid[])', [tagIds]
+      );
+      if (tagRows.length === 0) conditions.push('FALSE');
+      const byGroup = new Map<string, string[]>();
+      for (const t of tagRows) byGroup.set(t.group_name, [...(byGroup.get(t.group_name) ?? []), t.id]);
+      for (const ids of byGroup.values()) {
+        conditions.push(`EXISTS (
+          SELECT 1 FROM product_tags pt4
+          WHERE pt4.product_id = p.id AND pt4.tag_id = ANY($${i}::uuid[])
+        )`);
+        params.push(ids); i++;
+      }
+    }
+
+    // ?collection=slug or ?collection=slug1,slug2: products in any of them.
+    const collectionSlugs = csv(collection);
+    if (collectionSlugs.length > 0) {
       conditions.push(`EXISTS (
         SELECT 1 FROM collection_products cp2
         JOIN collections col ON col.id = cp2.collection_id
-        WHERE cp2.product_id = p.id AND col.slug = $${i}
+        WHERE cp2.product_id = p.id AND col.slug = ANY($${i}::text[])
       )`);
-      params.push(collection); i++;
+      params.push(collectionSlugs); i++;
     }
 
     if (price_min) {

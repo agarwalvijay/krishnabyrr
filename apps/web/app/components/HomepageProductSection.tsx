@@ -3,10 +3,37 @@ import type { ProductListItem } from '@/lib/api';
 import ProductCard from '@/components/ui/ProductCard';
 import AsymmetricProductGrid from './AsymmetricProductGrid';
 
+/** Within one kind any may match; across kinds all must (like the shop filters). */
+export interface SectionFilter {
+  categories?: string[];   // slugs; subcategories included
+  collections?: string[];  // slugs
+  tags?: string[];         // tag ids, any group
+  badges?: string[];       // badge names
+  on_sale?: boolean;
+  in_stock?: boolean;
+}
+
+/** Query for /api/products that gives a 'filter' section's products. */
+export function sectionFilterQuery(f: SectionFilter = {}, sort = 'newest'): URLSearchParams {
+  const q = new URLSearchParams({ sort });
+  if (f.categories?.length)  q.set('category', f.categories.join(','));
+  if (f.collections?.length) q.set('collection', f.collections.join(','));
+  if (f.tags?.length)        q.set('tags', f.tags.join(','));
+  if (f.badges?.length)      q.set('badge', f.badges.join(','));
+  if (f.on_sale)             q.set('on_sale', 'true');
+  if (f.in_stock)            q.set('in_stock', 'true');
+  return q;
+}
+
 export interface ProductSectionPayload {
   heading: string;
   // New schema fields
-  source_type?: 'collection' | 'tag_filter' | 'latest';
+  // 'filter': products matching any mix of categories, collections, tags and
+  // badges; 'picked': products chosen one by one, in that order.
+  source_type?: 'filter' | 'picked' | 'collection' | 'tag_filter' | 'latest';
+  filter?: SectionFilter;
+  sort?: string;
+  product_ids?: string[];
   source_id?: string;
   tag_group?: string;
   tag_value?: string;

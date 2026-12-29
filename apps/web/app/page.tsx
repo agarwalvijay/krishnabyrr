@@ -1,6 +1,6 @@
 import { serverFetchList, serverFetch, type ProductListItem } from '@/lib/api';
 import HomepageBanner, { type BannerPayload } from './components/HomepageBanner';
-import HomepageProductSection, { type ProductSectionPayload } from './components/HomepageProductSection';
+import HomepageProductSection, { type ProductSectionPayload, sectionFilterQuery } from './components/HomepageProductSection';
 
 // Cache homepage for 5 minutes (matches Redis TTL on API side)
 // ISR: render once, cache for 5 minutes. Redis caches the underlying API
@@ -41,7 +41,20 @@ export default async function HomePage() {
 
         // Build products URL based on source type
         let productUrl: string;
-        if (p.source_type === 'latest') {
+        if (p.source_type === 'picked') {
+          const ids = (p.product_ids ?? []).slice(0, 50);
+          if (ids.length === 0) { productsByBlockId[block.id] = []; return; }
+          const picked = await serverFetchList<ProductListItem>(`/api/products?ids=${ids.join(',')}`, { revalidate: 300 })
+            .catch(() => ({ data: [] as ProductListItem[] }));
+          // In the order they were picked; ones no longer live drop out.
+          const byId = new Map(picked.data.map((x) => [x.id, x]));
+          productsByBlockId[block.id] = ids.map((id) => byId.get(id)).filter((x): x is ProductListItem => !!x).slice(0, limit);
+          return;
+        } else if (p.source_type === 'filter') {
+          const q = sectionFilterQuery(p.filter, p.sort ?? 'newest');
+          q.set('limit', String(limit));
+          productUrl = `/api/products?${q}`;
+        } else if (p.source_type === 'latest') {
           productUrl = `/api/products?sort=newest&limit=${limit}`;
         } else if (p.source_type === 'tag_filter' && p.tag_group && p.tag_value) {
           productUrl = `/api/products?${p.tag_group}=${encodeURIComponent(p.tag_value)}&limit=${limit}&sort=newest`;
