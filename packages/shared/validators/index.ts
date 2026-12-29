@@ -54,7 +54,7 @@ export const ProductSchema = z.object({
   gst_rate: z.number().min(0).max(28).default(5),
   hsn_code: z.string().nullable().optional(),
   stock_qty: z.number().int().min(0).default(0),
-  low_stock_threshold: z.number().int().min(0).default(2),
+  low_stock_threshold: z.number().int().min(0).default(0),
   oos_behavior: z.enum(['show_sold_out', 'hide']).default('show_sold_out'),
   video_url: z.string().nullable().optional(),
   meta_title: z.string().nullable().optional(),

@@ -225,3 +225,22 @@ describe('PATCH /api/admin/products/:id/images/:imageId', () => {
     expect((await request(app).patch(`/api/admin/products/${other.id}/images/${img.id}`).set(auth()).send({ alt_text: 'x' })).status).toBe(404);
   });
 });
+
+describe('"Only N left" labels', () => {
+  test('a new product starts with a low stock threshold of 0 (never shows the label)', async () => {
+    const res = await create({ name: 'Threshold Default Draft' });
+    expect(res.status).toBe(201);
+    expect(res.body.data.low_stock_threshold).toBe(0);
+  });
+
+  test('the on/off setting is public, and products carry their own threshold', async () => {
+    await request(app).put('/api/admin/settings').set(auth()).send({ low_stock_labels: true });
+    const pub = await request(app).get('/api/settings/public');
+    expect(pub.body.data.low_stock_labels).toBe(true);
+    await request(app).put('/api/admin/settings').set(auth()).send({ low_stock_labels: false });
+    expect((await request(app).get('/api/settings/public')).body.data.low_stock_labels).toBe(false);
+
+    const list = await request(app).get('/api/products?limit=1');
+    expect(list.body.data[0]).toHaveProperty('low_stock_threshold');
+  });
+});

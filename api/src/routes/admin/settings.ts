@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { refreshStorefront } from '../../services/storefront-refresh';
 import pool from '../../db/client';
 import { requireAuth } from '../../middleware/auth';
 import { invalidateRateLimitCache } from '../../services/otp';
@@ -65,6 +66,8 @@ router.put('/', requireAuth, async (req, res, next) => {
     if (keys.some((k) => RATE_LIMIT_KEYS.has(k))) {
       invalidateRateLimitCache();
     }
+    // Pages that use a setting (labels, shipping rates) rebuild now, not within the hour.
+    void refreshStorefront();
 
     // Return updated settings
     const { rows } = await pool.query<{ key: string; value: unknown }>(

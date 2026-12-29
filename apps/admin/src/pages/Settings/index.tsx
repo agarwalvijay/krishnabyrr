@@ -28,6 +28,7 @@ function StoreTab({ settings }: { settings: Record<string, unknown> }) {
   const queryClient = useQueryClient();
   const [storeName, setStoreName]               = useState(String(settings.store_name ?? ''));
   const [newBadgeDays, setNewBadgeDays]         = useState(Number(settings.new_badge_days ?? 30));
+  const [lowStockLabels, setLowStockLabels]     = useState(settings.low_stock_labels === true);
   const [gaTag, setGaTag]                       = useState(String(settings.ga_tag ?? ''));
   const [merchantState, setMerchantState]       = useState(String(settings.merchant_state ?? ''));
   const [merchantGstin, setMerchantGstin]       = useState(String(settings.merchant_gstin ?? ''));
@@ -114,6 +115,17 @@ function StoreTab({ settings }: { settings: Record<string, unknown> }) {
             className={inputCls}
           />
         </Field>
+        <label className="flex items-start gap-3">
+          <input type="checkbox" className="rounded mt-0.5" checked={lowStockLabels}
+            onChange={(e) => setLowStockLabels(e.target.checked)} />
+          <span>
+            <span className="block text-sm font-medium text-kb-charcoal">Show "Only N left" labels</span>
+            <span className="block text-xs text-kb-muted">
+              On product cards and pages, for products whose stock is at or below their own Low Stock
+              Threshold (set on each product; 0 means never). Off: no product shows it.
+            </span>
+          </span>
+        </label>
         <Field
           label="Google Analytics Tag ID"
           hint="Your GA4 Measurement ID, e.g. G-XXXXXXXXXX. Leave blank to disable analytics."
@@ -132,6 +144,7 @@ function StoreTab({ settings }: { settings: Record<string, unknown> }) {
           onClick={() => saveMutation.mutate({
             store_name:       storeName,
             new_badge_days:   newBadgeDays,
+            low_stock_labels: lowStockLabels,
             ga_tag:           gaTag || null,
             merchant_state:   merchantState.trim() || null,
             merchant_gstin:   merchantGstin.trim() || null,

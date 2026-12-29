@@ -15,6 +15,8 @@ const PUBLIC_KEYS = [
   'zone_b_rate',
   'zone_b_free_above',
   'new_badge_days',
+  // "Only N left" labels on the shop (Admin → Settings → Store)
+  'low_stock_labels',
   'ga_tag',
   'payment_disclaimer_enabled',
   'payment_disclaimer_text',

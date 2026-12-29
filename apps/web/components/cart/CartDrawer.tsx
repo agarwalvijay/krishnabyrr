@@ -314,9 +314,10 @@ function CartItemRow({
           </button>
         </div>
 
-        {/* Low stock warning */}
-        {item.maxQty > 0 && item.maxQty <= 3 && (
-          <p className="text-xs text-kb-amber mt-1">Only {item.maxQty} left!</p>
+        {/* Taken every one there is: why + stops. Nothing for a single piece,
+            where it would show on every item. */}
+        {item.maxQty > 1 && item.quantity >= item.maxQty && (
+          <p className="text-xs text-kb-muted mt-1">That's all we have</p>
         )}
         {item.maxQty === 0 && (
           <p className="text-xs text-kb-error mt-1">Out of stock</p>

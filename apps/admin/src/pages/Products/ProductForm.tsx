@@ -40,7 +40,7 @@ const schema = z.object({
   gst_rate:          z.coerce.number().default(5),
   hsn_code:          z.string().optional(),
   stock_qty:         z.coerce.number().int().min(0).default(0),
-  low_stock_threshold: z.coerce.number().int().min(0).default(2),
+  low_stock_threshold: z.coerce.number().int().min(0).default(0),
   oos_behavior:      z.enum(['show_sold_out', 'hide']).default('show_sold_out'),
   meta_title:        z.string().max(60).optional(),
   meta_desc:         z.string().max(160).optional(),
@@ -669,7 +669,7 @@ export default function ProductForm() {
     shouldUnregister: false,
     defaultValues: {
       status: 'draft', gst_rate: 5, stock_qty: 0,
-      low_stock_threshold: 2, oos_behavior: 'show_sold_out',
+      low_stock_threshold: 0, oos_behavior: 'show_sold_out',
     },
   });
 
@@ -1103,8 +1103,11 @@ export default function ProductForm() {
                   <label className="block text-sm font-medium text-kb-charcoal mb-1">
                     Low Stock Threshold
                   </label>
-                  <input type="number" {...register('low_stock_threshold')} min="0" placeholder="2" />
-                  <p className="mt-1 text-xs text-kb-muted">"Only N left!" shown when stock ≤ this value</p>
+                  <input type="number" {...register('low_stock_threshold')} min="0" placeholder="0" />
+                  <p className="mt-1 text-xs text-kb-muted">
+                    The shop shows "Only N left" when stock is at or below this; 0 never shows it.
+                    Needs "Only N left" labels on in Settings → Store.
+                  </p>
                 </div>
               </div>
 

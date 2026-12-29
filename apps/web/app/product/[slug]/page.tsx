@@ -1,7 +1,7 @@
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { serverFetch, serverFetchList, imageUrl, getStockStatus, formatINR, discountPct, type ProductDetail, type ProductListItem, type PublicSettings } from '@/lib/api';
+import { serverFetch, serverFetchList, imageUrl, getStockStatus, lowStockAt, formatINR, discountPct, type ProductDetail, type ProductListItem, type PublicSettings } from '@/lib/api';
 import Breadcrumb from '@/components/ui/Breadcrumb';
 import ProductCard from '@/components/ui/ProductCard';
 import ProductGallery from './ProductGallery';
@@ -59,7 +59,7 @@ export default async function ProductDetailPage({ params }: { params: Params }) 
   if (!productResult.ok) notFound();
   product = productResult.data;
 
-  const status        = getStockStatus(product.stock_qty);
+  const status        = getStockStatus(product.stock_qty, lowStockAt(product.low_stock_threshold, settings.low_stock_labels));
   const hasSale       = product.sale_price != null && product.sale_price < product.mrp;
   const pct           = hasSale ? discountPct(product.mrp, product.sale_price!) : 0;
   const zoneARate     = parseFloat(settings.zone_a_rate ?? '80');

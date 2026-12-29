@@ -5,6 +5,8 @@ import { apiClient } from '@/lib/api';
 
 interface SiteSettings {
   newBadgeDays: number;
+  /** "Only N left" labels are on (Settings > Store). */
+  lowStockLabels: boolean;
   storeName: string;
   paymentDisclaimer: { enabled: boolean; text: string };
 }
@@ -14,6 +16,7 @@ const DEFAULT_DISCLAIMER_TEXT =
 
 const DEFAULT: SiteSettings = {
   newBadgeDays: 30,
+  lowStockLabels: false,
   storeName: "Krishna's Bliss",
   paymentDisclaimer: { enabled: false, text: DEFAULT_DISCLAIMER_TEXT },
 };
@@ -30,6 +33,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
         const d = r.data.data;
         setSettings({
           newBadgeDays: typeof d.new_badge_days === 'number' ? d.new_badge_days : DEFAULT.newBadgeDays,
+          lowStockLabels: d.low_stock_labels === true,
           storeName:    typeof d.store_name === 'string' && d.store_name ? d.store_name : DEFAULT.storeName,
           paymentDisclaimer: {
             enabled: d.payment_disclaimer_enabled === true,

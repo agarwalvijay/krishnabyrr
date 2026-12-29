@@ -61,6 +61,7 @@ export interface ProductListItem {
   sale_price: number | null;
   gst_rate: number;
   stock_qty: number;
+  low_stock_threshold?: number;
   status: string;
   primary_image: ProductImage | null;
   second_image:  ProductImage | null;
@@ -107,6 +108,7 @@ export interface PublicSettings {
   exchange_active?: string;
   support_email?: string;
   ga_tag?: string;
+  low_stock_labels?: boolean;
   motion_enabled?: boolean;
   motion_zoom_pct?: number;
   motion_seconds?: number;
@@ -240,10 +242,21 @@ export function discountPct(mrp: number, salePrice: number): number {
 
 export type StockStatus = 'in_stock' | 'low_stock' | 'out_of_stock';
 
-export function getStockStatus(qty: number): StockStatus {
-  if (qty === 0) return 'out_of_stock';
-  if (qty <= 3)  return 'low_stock';
+/**
+ * lowAt: the product's low_stock_threshold when "Only N left" labels are on
+ * (Settings > Store, low_stock_labels), else 0. At 0 a product in stock is
+ * never low: most pieces are one of a kind, and "Only 1 left" on all of them
+ * would only look odd.
+ */
+export function getStockStatus(qty: number, lowAt = 0): StockStatus {
+  if (qty <= 0) return 'out_of_stock';
+  if (qty <= lowAt) return 'low_stock';
   return 'in_stock';
+}
+
+/** The number at or below which a product shows "Only N left". */
+export function lowStockAt(threshold: number | null | undefined, labelsOn: unknown): number {
+  return labelsOn === true ? Math.max(0, Number(threshold) || 0) : 0;
 }
 
 // ── Server-side fetch helpers ──────────────────────────────────────────────────

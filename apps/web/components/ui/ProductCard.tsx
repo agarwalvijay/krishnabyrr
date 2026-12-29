@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { imageUrl, formatINR, discountPct, getStockStatus, type ProductListItem } from '@/lib/api';
+import { imageUrl, formatINR, discountPct, getStockStatus, lowStockAt, type ProductListItem } from '@/lib/api';
 import { useSiteSettings } from '@/contexts/SiteSettingsContext';
 import { useWishlist } from '@/contexts/WishlistContext';
 
@@ -15,10 +15,10 @@ interface ProductCardProps {
 export default function ProductCard({ product }: ProductCardProps) {
   const { isWishlisted, toggle: wishlistToggle } = useWishlist();
 
-  const { newBadgeDays } = useSiteSettings();
+  const { newBadgeDays, lowStockLabels } = useSiteSettings();
   const hasSale   = product.sale_price != null && product.sale_price < product.mrp;
   const pct       = hasSale ? discountPct(product.mrp, product.sale_price!) : 0;
-  const status    = getStockStatus(product.stock_qty);
+  const status    = getStockStatus(product.stock_qty, lowStockAt(product.low_stock_threshold, lowStockLabels));
   const isNew     = !hasSale && newBadgeDays > 0 &&
     (Date.now() - new Date(product.created_at).getTime()) / 86_400_000 <= newBadgeDays;
   const primarySrc  = product.primary_image ? imageUrl(product.primary_image.gcs_path, 'tile') : '';
