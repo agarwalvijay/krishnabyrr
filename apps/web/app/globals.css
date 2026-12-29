@@ -3,7 +3,7 @@
 @tailwind utilities;
 
 :root {
-  /* --font-inter and --font-cormorant are set on <html> by next/font/google
+  /* --font-inter and --font-cormorant are set on <html> by next/font/local
      in app/layout.tsx. We deliberately don't redefine them here so the
      next/font values (with self-hosted font files + automatic fallbacks)
      take effect. */

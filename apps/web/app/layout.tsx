@@ -1,23 +1,26 @@
 import type { Metadata, Viewport } from 'next';
 import Script from 'next/script';
-import { Inter, Cormorant_Garamond } from 'next/font/google';
+import localFont from 'next/font/local';
 import { Suspense } from 'react';
 import './globals.css';
 
-// Self-hosted Google Fonts via next/font — no render-blocking
-// external stylesheet request, no FOIT/FOUT, full preloading.
-const inter = Inter({
-  subsets:  ['latin'],
-  weight:   ['400', '500'],
+// Fonts are bundled in app/fonts (latin subsets from Google Fonts, SIL Open
+// Font License) so the build never downloads them: fetching from Google at
+// build time failed several deploys. Both are variable fonts, one file each.
+const inter = localFont({
+  src:      [{ path: './fonts/inter-latin.woff2', weight: '400 500', style: 'normal' }],
   variable: '--font-inter',
   display:  'swap',
+  fallback: ['system-ui', 'arial'],
 });
-const cormorant = Cormorant_Garamond({
-  subsets:  ['latin'],
-  weight:   ['400', '600'],
-  style:    ['normal', 'italic'],
+const cormorant = localFont({
+  src: [
+    { path: './fonts/cormorant-garamond-latin.woff2',        weight: '400 600', style: 'normal' },
+    { path: './fonts/cormorant-garamond-italic-latin.woff2', weight: '400 600', style: 'italic' },
+  ],
   variable: '--font-cormorant',
   display:  'swap',
+  fallback: ['Georgia', 'serif'],
 });
 import Header from '@/components/layout/Header';
 import Footer from '@/components/layout/Footer';

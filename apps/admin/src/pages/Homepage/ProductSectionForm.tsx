@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { api } from '../../lib/api';
+import ImageDropzone from './ImageDropzone';
 
 /**
  * A homepage product section and where its products come from:
@@ -41,6 +42,15 @@ export interface ProductSectionPayload {
   view_all_url?: string;
   show_view_all?: boolean;
   layout?: 'grid' | 'asymmetric';
+  /** Optional picture shown above the products, with the heading, the
+   *  editorial text and a button to the View All link: one unit, so the
+   *  picture's link always matches the products under it. */
+  image_desktop?: string | null;
+  /** Side of the picture the text sits on, on wider screens. */
+  text_side?: 'left' | 'right';
+  /** Part of the picture kept in view when phones crop it. */
+  image_focus?: 'left' | 'center' | 'right';
+  cta_label?: string;
 }
 
 interface Named { id: string; name: string; slug: string }
@@ -48,6 +58,8 @@ interface Category extends Named { parent_id?: string | null }
 interface TagGroup { label: string; is_filter: boolean; tags: Array<{ id: string; value: string; group_name: string }> }
 interface Badge { id: string; name: string; hex_color?: string; text_color?: string }
 interface PickedProduct { id: string; name: string }
+
+interface FormValues { heading: string; editorial_text: string; view_all_url: string; cta_label: string }
 
 const inputCls = 'w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none';
 
@@ -102,25 +114,33 @@ function FilterRow({ title, children }: { title: string; children: React.ReactNo
 export default function ProductSectionForm({
   defaultValues,
   onSave,
+  blockId,
   isSaving,
   collections,
   tagsData,
   categories,
 }: {
   defaultValues: Partial<ProductSectionPayload>;
-  onSave: (payload: ProductSectionPayload) => void;
+  onSave: (payload: ProductSectionPayload, pendingImage?: File) => void;
+  blockId: string | null;
   isSaving: boolean;
   collections: Array<Named & { product_count?: number }>;
   tagsData: Record<string, TagGroup>;
   categories: Category[];
 }) {
-  const { register, handleSubmit, setValue } = useForm<{ heading: string; editorial_text: string; view_all_url: string }>({
+  const { register, handleSubmit, setValue } = useForm<FormValues>({
     defaultValues: {
       heading:        defaultValues.heading        ?? '',
       editorial_text: defaultValues.editorial_text ?? '',
       view_all_url:   defaultValues.view_all_url   ?? '',
+      cta_label:      defaultValues.cta_label      ?? '',
     },
   });
+  const [image, setImage]               = useState<string | null>(defaultValues.image_desktop ?? null);
+  const [pendingImage, setPendingImage] = useState<File | undefined>();
+  const [textSide, setTextSide]         = useState<'left' | 'right'>(defaultValues.text_side ?? 'left');
+  const [imageFocus, setImageFocus]     = useState<'left' | 'center' | 'right'>(defaultValues.image_focus ?? 'center');
+  const hasImage = !!image || !!pendingImage;
 
   const { data: badges = [] } = useQuery<Badge[]>({
     queryKey: ['admin-badges'],
@@ -259,8 +279,12 @@ export default function ProductSectionForm({
     return parts.length ? parts.join(' · ') : 'All products';
   };
 
-  const onSubmit = (values: { heading: string; editorial_text: string; view_all_url: string }) => {
+  const onSubmit = (values: FormValues) => {
     onSave({
+      image_desktop:  image,
+      text_side:      textSide,
+      image_focus:    imageFocus,
+      cta_label:      values.cta_label.trim() || undefined,
       heading:        values.heading,
       source_type:    sourceType,
       filter:         sourceType === 'filter' ? filter : undefined,
@@ -272,7 +296,7 @@ export default function ProductSectionForm({
       view_all_url:   showViewAll ? (values.view_all_url || undefined) : undefined,
       show_view_all:  showViewAll,
       layout,
-    });
+    }, pendingImage);
   };
 
   const tagGroups = Object.entries(tagsData).filter(([, g]) => g.tags.length > 0);
@@ -282,6 +306,56 @@ export default function ProductSectionForm({
       <div>
         <label className="block text-xs text-kb-muted mb-1">Section Heading *</label>
         <input {...register('heading', { required: true })} className={inputCls} placeholder="Featured Silks" />
+      </div>
+
+      <div>
+        <label className="block text-xs text-kb-muted mb-1">Text under the heading (optional)</label>
+        <textarea {...register('editorial_text')} rows={2} className={inputCls} placeholder="A line or two about these pieces…" />
+      </div>
+
+      <div className="rounded-lg border border-gray-200 p-3 space-y-3">
+        <div>
+          <p className="text-sm font-medium text-kb-charcoal">Picture above the products (optional)</p>
+          <p className="text-xs text-kb-muted mt-0.5">
+            Shown as a wide strip with the heading, the text and a button to this section's View All link.
+            Use a picture without words in it: type the words above instead.
+          </p>
+        </div>
+        <ImageDropzone
+          label=""
+          currentPath={defaultValues.image_desktop ?? undefined}
+          blockId={blockId}
+          field="image_desktop"
+          onFileReady={(f) => setPendingImage(f)}
+          onUploaded={(p) => setImage(p)}
+          onRemoved={() => { setImage(null); setPendingImage(undefined); }}
+        />
+        {hasImage && (
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs text-kb-muted mb-1">Text on the</label>
+              <select value={textSide} onChange={(e) => setTextSide(e.target.value as 'left' | 'right')} className={inputCls}>
+                <option value="left">Left</option>
+                <option value="right">Right</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-kb-muted mb-1" title="Phones show a narrower slice of the picture">Keep in view on phones</label>
+              <select value={imageFocus} onChange={(e) => setImageFocus(e.target.value as 'left' | 'center' | 'right')} className={inputCls}>
+                <option value="left">Left part</option>
+                <option value="center">Middle</option>
+                <option value="right">Right part</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-kb-muted mb-1">Button text</label>
+              <input {...register('cta_label')} className={inputCls} placeholder="Explore the collection" />
+            </div>
+          </div>
+        )}
+        {hasImage && !showViewAll && (
+          <p className="text-xs text-kb-amber">The button is hidden while the View All link is turned off.</p>
+        )}
       </div>
 
       <div>
@@ -396,11 +470,6 @@ export default function ProductSectionForm({
       )}
 
       <div>
-        <label className="block text-xs text-kb-muted mb-1">Editorial Text (optional)</label>
-        <textarea {...register('editorial_text')} rows={2} className={inputCls} placeholder="A short description shown above the products…" />
-      </div>
-
-      <div>
         <label className="block text-xs text-kb-muted mb-2">Layout</label>
         <div className="grid grid-cols-2 gap-2">
           {([
@@ -421,7 +490,7 @@ export default function ProductSectionForm({
             </button>
           ))}
         </div>
-        {layout === 'asymmetric' && <p className="text-xs text-kb-muted mt-1.5">Asymmetric layout always shows 5 products.</p>}
+        {layout === 'asymmetric' && <p className="text-xs text-kb-muted mt-1.5">Shows 5 products. With fewer than 5, it shows the grid instead.</p>}
       </div>
 
       {layout === 'grid' && (
