@@ -94,20 +94,32 @@ const Icons = {
   ),
 };
 
-const NAV_ITEMS = [
-  { label: 'Dashboard',   path: '/dashboard',   icon: Icons.dashboard },
-  { label: 'Homepage',    path: '/homepage',    icon: Icons.homepage },
-  { label: 'Products',    path: '/products',    icon: Icons.products },
-  { label: 'Categories',  path: '/categories',  icon: Icons.categories },
-  { label: 'Fabric guides', path: '/fabric-guides', icon: Icons.guides },
-  { label: 'Tags',        path: '/tags',        icon: Icons.tags },
-  { label: 'Badges',      path: '/badges',      icon: Icons.tags },
-  { label: 'Collections', path: '/collections', icon: Icons.collections },
-  { label: 'Orders',      path: '/orders',      icon: Icons.orders },
-  { label: 'Exchanges',   path: '/exchanges',   icon: Icons.orders },
-  { label: 'Coupons',     path: '/coupons',     icon: Icons.coupons },
-  { label: 'Customers',   path: '/customers',   icon: Icons.customers },
-  { label: 'Settings',    path: '/settings',    icon: Icons.settings },
+// The menu, in sections split by a thin line: daily sales work first, then
+// the catalog, then the site's own content.
+const NAV_SECTIONS = [
+  [
+    { label: 'Dashboard',   path: '/dashboard',   icon: Icons.dashboard },
+  ],
+  [
+    { label: 'Orders',      path: '/orders',      icon: Icons.orders },
+    { label: 'Exchanges',   path: '/exchanges',   icon: Icons.orders },
+    { label: 'Customers',   path: '/customers',   icon: Icons.customers },
+    { label: 'Coupons',     path: '/coupons',     icon: Icons.coupons },
+  ],
+  [
+    { label: 'Products',    path: '/products',    icon: Icons.products },
+    { label: 'Categories',  path: '/categories',  icon: Icons.categories },
+    { label: 'Tags',        path: '/tags',        icon: Icons.tags },
+    { label: 'Badges',      path: '/badges',      icon: Icons.tags },
+    { label: 'Collections', path: '/collections', icon: Icons.collections },
+  ],
+  [
+    { label: 'Homepage',      path: '/homepage',      icon: Icons.homepage },
+    { label: 'Fabric guides', path: '/fabric-guides', icon: Icons.guides },
+  ],
+  [
+    { label: 'Settings',    path: '/settings',    icon: Icons.settings },
+  ],
 ];
 
 interface AdminLayoutProps {
@@ -186,13 +198,12 @@ export default function AdminLayout({ title, action, children }: AdminLayoutProp
         </div>
 
         {/* Nav */}
-        <nav className="flex-1 px-3 py-4 space-y-0.5">
-          {NAV_ITEMS.map(({ label, path, icon }) => {
-            // Products sub-paths should also highlight Products nav item
-            const isActive =
-              path === '/products'
-                ? location.pathname.startsWith('/products')
-                : location.pathname === path;
+        <nav className="flex-1 overflow-y-auto px-3 py-4">
+          {NAV_SECTIONS.map((section, i) => (
+          <div key={i} className={i > 0 ? 'mt-2 pt-2 border-t border-gray-100 space-y-0.5' : 'space-y-0.5'}>
+          {section.map(({ label, path, icon }) => {
+            // A page's own sub-pages (/products/new, /fabric-guides/:id/edit) highlight it too
+            const isActive = location.pathname === path || location.pathname.startsWith(`${path}/`);
 
             return (
               <NavLink
@@ -213,6 +224,8 @@ export default function AdminLayout({ title, action, children }: AdminLayoutProp
               </NavLink>
             );
           })}
+          </div>
+          ))}
         </nav>
 
         {/* User footer */}
