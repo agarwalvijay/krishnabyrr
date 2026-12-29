@@ -1,5 +1,5 @@
 // Admin product editing: drafts without a price, slugs made from names, and
-// cloning a product with everything it has (photos included).
+// cloning a product with everything it has except its photos.
 
 import fs from 'fs';
 import path from 'path';
@@ -106,7 +106,7 @@ describe('slugs', () => {
 });
 
 describe('POST /api/admin/products/:id/clone', () => {
-  test('copies everything into a new draft, photos as new files', async () => {
+  test('copies everything but the photos into a new draft', async () => {
     const src = (await create({
       name: 'Editing Clone Source', mrp: 3850, sale_price: 3500, cost_price: 2000, gst_rate: 12,
       hsn_code: '5007', description: 'Woven in Maheshwar', care_instr: 'Dry clean',
@@ -129,8 +129,6 @@ describe('POST /api/admin/products/:id/clone', () => {
     const res = await request(app).post(`/api/admin/products/${src.id}/clone`).set(auth());
     expect(res.status).toBe(201);
     const copy = res.body.data;
-    made.push(...(await testPool.query('SELECT gcs_path FROM product_images WHERE product_id = $1', [copy.id]))
-      .rows.flatMap((r) => [r.gcs_path, r.gcs_path.replace(/\.webp$/, '-tile.webp')]));
 
     expect(copy).toMatchObject({
       name: 'Editing Clone Source (copy)', slug: 'editing-clone-source-copy', status: 'draft', stock_qty: 0,
@@ -142,17 +140,11 @@ describe('POST /api/admin/products/:id/clone', () => {
     const detail = (await request(app).get(`/api/admin/products/${copy.id}`).set(auth())).body.data;
     expect(detail.categories.map((c: { id: string }) => c.id)).toEqual([cat.id]);
     expect(detail.tags.map((t: { id: string }) => t.id)).toEqual([tag.id]);
-    expect(detail.images).toHaveLength(1);
-    const copied = detail.images[0];
-    expect(copied.gcs_path).not.toBe(photo);
-    expect(copied).toMatchObject({ alt_text: 'front', is_primary: true });
-    expect(fs.readFileSync(copied.gcs_path, 'utf8')).toBe('full');
-    expect(fs.readFileSync(copied.gcs_path.replace(/\.webp$/, '-tile.webp'), 'utf8')).toBe('tile');
-
-    // Removing the copy's photo leaves the original's file alone.
-    await request(app).delete(`/api/admin/products/${copy.id}/images/${copied.id}`).set(auth());
+    expect(detail.images).toHaveLength(0);
+    // The original keeps its photo.
+    const original = (await request(app).get(`/api/admin/products/${src.id}`).set(auth())).body.data;
+    expect(original.images).toHaveLength(1);
     expect(fs.existsSync(photo)).toBe(true);
-    expect(fs.existsSync(copied.gcs_path)).toBe(false);
 
     // Renamed, the draft's slug follows the new name.
     const renamed = await request(app).put(`/api/admin/products/${copy.id}`).set(auth())

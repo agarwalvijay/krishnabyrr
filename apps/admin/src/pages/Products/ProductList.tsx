@@ -495,12 +495,12 @@ export default function ProductList() {
       (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message ?? 'Bulk update failed'),
   });
 
-  // Clone: the server copies everything (photos included) into a new draft,
-  // which opens for renaming.
+  // Clone: the server copies everything but the photos into a new draft,
+  // which opens for renaming and its own photos.
   const cloneMutation = useMutation({
     mutationFn: (id: string) => api.post(`/admin/products/${id}/clone`).then((r) => r.data.data as { id: string; name: string }),
     onSuccess: (copy) => {
-      toast.success('Copied as a draft. Rename it and change what differs.');
+      toast.success('Copied as a draft, without photos. Rename it and add its photos.');
       queryClient.invalidateQueries({ queryKey: ['admin-products'] });
       navigate(`/products/${copy.id}/edit`);
     },

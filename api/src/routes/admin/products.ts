@@ -352,14 +352,12 @@ router.put('/:id', requireAuth, async (req, res, next) => {
 });
 
 // ── POST /api/admin/products/:id/clone ────────────────────────────────────────
-// A new draft that copies everything about the product: details, prices,
-// stock settings, SEO, categories, tags, collections, badges, related products
-// and photos. Photo files are copied too (removing a photo deletes its file, so
-// two products must never share one). Stock starts at 0 (it is a different
-// physical item), and the name gets " (copy)", so the slug follows the name
+// A new draft that copies everything about the product (details, prices,
+// stock settings, SEO, categories, tags, collections, badges, related
+// products) except its photos, which are of the original item, and its stock,
+// which starts at 0. The name gets " (copy)", so the slug follows the name
 // once it is renamed (see PUT).
 router.post('/:id/clone', requireAuth, async (req, res, next) => {
-  const copiedFiles: string[] = [];
   const client = await pool.connect();
   try {
     const { id } = req.params;
@@ -410,32 +408,11 @@ router.post('/:id/clone', requireAuth, async (req, res, next) => {
        SELECT $2, related_id, type, display_order FROM related_products
        WHERE product_id = $1 AND related_id <> $2`, [id, copy.id]);
 
-    const { rows: images } = await client.query(
-      'SELECT * FROM product_images WHERE product_id = $1 ORDER BY display_order', [id]);
-    for (const img of images) {
-      if (!fs.existsSync(img.gcs_path)) {
-        console.warn(`[clone] photo file missing, not copied: ${img.gcs_path}`);
-        continue;
-      }
-      const target = path.join(UPLOAD_DIR, `${randomUUID()}${path.extname(img.gcs_path) || '.webp'}`);
-      await fs.promises.copyFile(img.gcs_path, target);
-      copiedFiles.push(target);
-      if (img.gcs_path.endsWith('.webp') && fs.existsSync(tilePathFor(img.gcs_path))) {
-        await fs.promises.copyFile(tilePathFor(img.gcs_path), tilePathFor(target));
-        copiedFiles.push(tilePathFor(target));
-      }
-      await client.query(
-        `INSERT INTO product_images (product_id, gcs_path, alt_text, display_order, is_primary)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [copy.id, target, img.alt_text, img.display_order, img.is_primary]
-      );
-    }
     await client.query('COMMIT');
 
     res.status(201).json({ data: copy });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
-    for (const f of copiedFiles) fs.promises.unlink(f).catch(() => {});
     next(err);
   } finally {
     client.release();
