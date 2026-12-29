@@ -356,8 +356,10 @@ jobs:
             --delete \
             --exclude='/apps/web/.next/static/' \
             apps/web/.next/standalone/ "${HOST}:~/krishnabyrr/apps/web/.next/standalone/"
+          # (The bundle from the Build job has them inside standalone, copied
+          # there in "Prepare standalone bundle and migrations".)
           rsync -az --no-owner --no-group -e "$SSH" \
-            apps/web/.next/static/ "${HOST}:~/krishnabyrr/apps/web/.next/standalone/apps/web/.next/static/"
+            apps/web/.next/standalone/apps/web/.next/static/ "${HOST}:~/krishnabyrr/apps/web/.next/standalone/apps/web/.next/static/"
           # This build's files were just written, so their times are new; only
           # files left from builds over a week old match -mtime +7.
           $SSH "$HOST" 'find ~/krishnabyrr/apps/web/.next/standalone/apps/web/.next/static -type f -mtime +7 -delete; find ~/krishnabyrr/apps/web/.next/standalone/apps/web/.next/static -mindepth 1 -type d -empty -delete'
