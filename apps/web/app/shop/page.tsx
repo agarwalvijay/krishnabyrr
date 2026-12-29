@@ -85,12 +85,12 @@ export default async function ShopPage({ searchParams }: PageProps) {
 
   const query = buildQuery(searchParams, tagGroupNames);
 
-  const badgesResult = await serverFetch<BadgeItem[]>('/api/badges', { revalidate: 3600 }).catch(() => []);
+  const badgesResult = await serverFetch<BadgeItem[]>('/api/badges', { revalidate: 300 }).catch(() => []);
   const filterBadges = (Array.isArray(badgesResult) ? badgesResult : []).filter(b => (b as BadgeItem & { is_filter: boolean }).is_filter);
 
   const [productsResult, categoriesResult, activeCollection] = await Promise.all([
     serverFetchList<ProductListItem>(`/api/products?${query}`, { noStore: true }),
-    serverFetch<CategoryItem[]>('/api/categories', { revalidate: 3600 }).catch(() => []),
+    serverFetch<CategoryItem[]>('/api/categories', { revalidate: 300 }).catch(() => []),
     searchParams.collection
       ? serverFetch<CollectionSummary>(`/api/collections/${searchParams.collection}`, { revalidate: 3600 })
           .then((c) => ({ name: c.name, slug: c.slug, description: c.description, banner_img: c.banner_img, banner_height: c.banner_height }))

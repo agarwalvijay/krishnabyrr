@@ -4,6 +4,7 @@ import { useState, useRef, useCallback, useTransition } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import ProductCard from '@/components/ui/ProductCard';
 import { apiClient, imageUrl, BANNER_HEIGHT_PX, type BannerHeight, type ProductListItem, type CategoryItem, type TagItem, type BadgeItem, type ApiMeta } from '@/lib/api';
+import { liveCategories, liveTagGroups, liveItems, countLabel } from '@/lib/live-filters';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -40,7 +41,7 @@ interface Props {
     description?:   string | null;
     banner_img?:    string | null;
     banner_height?: string;
-    children?: Array<{ id: string; name: string; slug: string }>;
+    children?: Array<{ id: string; name: string; slug: string; product_count?: number }>;
   };
   /** When set, show a collection heading and treat collection as a removable filter */
   lockedCollection?: { name: string; slug: string; description?: string | null; banner_img?: string | null; banner_height?: string };
@@ -176,8 +177,19 @@ export default function ShopClient({
 
   // ── Filter sidebar content ──────────────────────────────────────────────────
 
+  // Choices with no live products are left out (a selected one stays, so it
+  // can be cleared); each shows how many products it has.
+  const selectedTags = new Set<string>();
+  for (const [name] of Object.entries(tags)) {
+    for (const v of currentFilters[name]?.split(',').filter(Boolean) ?? []) selectedTags.add(`${name}:${v}`);
+  }
+  const shownCategories = liveCategories(categories, new Set([currentFilters.category ?? ''].filter(Boolean)));
+  const shownSubcategories = liveItems(lockedCategory?.children ?? [], (c) => c.slug === currentFilters.subcategory);
+  const selectedBadges = currentFilters.badge?.split(',').filter(Boolean) ?? [];
+  const shownBadges = liveItems(filterBadges, (b) => selectedBadges.includes(b.name));
+
   // Sorted filter groups (is_filter = true only)
-  const filterGroups = Object.entries(tags)
+  const filterGroups = Object.entries(liveTagGroups(tags, selectedTags))
     .filter(([, g]) => g.is_filter && g.tags.length > 0);
 
   const SORT_OPTIONS = [
@@ -209,7 +221,7 @@ export default function ShopClient({
       </div>
 
       {/* Category (only when not locked) — recursive tree with indentation */}
-      {!lockedCategory && categories.length > 0 && (
+      {!lockedCategory && shownCategories.length > 0 && (
         <FilterGroup title="Category">
           {(function renderTree(nodes: CategoryItem[], depth: number): React.ReactNode {
             return nodes.map((cat) => (
@@ -229,11 +241,12 @@ export default function ShopClient({
                   <span className={depth === 0 ? 'text-kb-charcoal font-medium' : 'text-kb-charcoal'}>
                     {cat.name}
                   </span>
+                  <span className="ml-auto text-xs text-kb-muted tabular-nums">{countLabel(cat)}</span>
                 </label>
                 {cat.children && cat.children.length > 0 && renderTree(cat.children, depth + 1)}
               </div>
             ));
-          })(categories, 0)}
+          })(shownCategories, 0)}
           {currentFilters.category && (
             <button
               onClick={() => updateFilter('category', undefined)}
@@ -249,7 +262,7 @@ export default function ShopClient({
           radio filter that toggles ?subcategory=<slug> in the URL, the
           same way other filters work on /shop. The page stays put; the
           products grid narrows. Selecting 'All <parent>' clears it. */}
-      {lockedCategory?.children && lockedCategory.children.length > 0 && (
+      {shownSubcategories.length > 0 && lockedCategory && (
         <FilterGroup title={lockedCategory.name}>
           <label className="flex items-center gap-2 cursor-pointer">
             <input
@@ -261,7 +274,7 @@ export default function ShopClient({
             />
             <span className="text-kb-charcoal font-medium">All {lockedCategory.name}</span>
           </label>
-          {lockedCategory.children.map((child) => (
+          {shownSubcategories.map((child) => (
             <label
               key={child.id}
               className="flex items-center gap-2 cursor-pointer"
@@ -275,6 +288,7 @@ export default function ShopClient({
                 className="accent-kb-teal"
               />
               <span className="text-kb-charcoal">{child.name}</span>
+              <span className="ml-auto text-xs text-kb-muted tabular-nums">{countLabel(child)}</span>
             </label>
           ))}
         </FilterGroup>
@@ -317,6 +331,7 @@ export default function ShopClient({
                     className="accent-kb-teal rounded"
                   />
                   <span className="text-kb-charcoal">{tag.value}</span>
+                  <span className="ml-auto text-xs text-kb-muted tabular-nums">{countLabel(tag)}</span>
                 </label>
               ))
             )}
@@ -325,10 +340,10 @@ export default function ShopClient({
       })}
 
       {/* Badge filters */}
-      {filterBadges.length > 0 && (
+      {shownBadges.length > 0 && (
         <FilterGroup title="Badges">
           <div className="flex flex-wrap gap-2">
-            {filterBadges.map((badge) => {
+            {shownBadges.map((badge) => {
               const selected = currentFilters.badge?.split(',').filter(Boolean) ?? [];
               const active = selected.includes(badge.name);
               return (

@@ -468,11 +468,27 @@ categoriesRouter.get('/', async (_req, res, next) => {
        FROM categories WHERE is_active = true ORDER BY nav_order`
     );
 
+    // Live products in each category or any of its subcategories, each
+    // product counted once, so the shop can leave out empty choices.
+    const { rows: counts } = await pool.query<{ id: string; n: number }>(
+      `WITH RECURSIVE tree AS (
+         SELECT id AS root, id FROM categories
+         UNION ALL
+         SELECT t.root, c.id FROM categories c JOIN tree t ON c.parent_id = t.id
+       )
+       SELECT t.root AS id, COUNT(DISTINCT pc.product_id)::int AS n
+         FROM tree t
+         JOIN product_categories pc ON pc.category_id = t.id
+         JOIN products p ON p.id = pc.product_id AND p.status = 'active'
+        GROUP BY t.root`
+    );
+    const countOf = new Map(counts.map((c) => [c.id, c.n]));
+
     // Build the tree recursively — supports unlimited depth so Departments,
     // Families, and Types all flow through in one shape.
-    type Node = (typeof rows)[number] & { children: Node[] };
+    type Node = (typeof rows)[number] & { product_count: number; children: Node[] };
     const byId = new Map<string, Node>();
-    rows.forEach((r) => byId.set(r.id, { ...r, children: [] }));
+    rows.forEach((r) => byId.set(r.id, { ...r, product_count: countOf.get(r.id) ?? 0, children: [] }));
     const tree: Node[] = [];
     byId.forEach((node) => {
       if (node.parent_id && byId.has(node.parent_id)) {
@@ -501,15 +517,24 @@ categoriesRouter.get('/:slug', async (req, res, next) => {
       res.status(404).json({ error: { message: 'Category not found', code: 'NOT_FOUND' } });
       return;
     }
+    // product_count, for the category and each child: live products in it or
+    // any of its subcategories, each counted once.
+    const LIVE_IN_TREE = `(WITH RECURSIVE sub AS (
+          SELECT c0.id FROM categories c0 WHERE c0.id = %s
+          UNION ALL SELECT c1.id FROM categories c1 JOIN sub ON c1.parent_id = sub.id)
+        SELECT COUNT(DISTINCT pc.product_id)::int FROM product_categories pc
+          JOIN products p ON p.id = pc.product_id AND p.status = 'active'
+         WHERE pc.category_id IN (SELECT id FROM sub))`;
     const { rows: children } = await pool.query(
-      `SELECT id, name, slug, nav_order FROM categories WHERE parent_id = $1 AND is_active = true ORDER BY nav_order`,
+      `SELECT ch.id, ch.name, ch.slug, ch.nav_order, ${LIVE_IN_TREE.replace('%s', 'ch.id')} AS product_count
+         FROM categories ch WHERE ch.parent_id = $1 AND ch.is_active = true ORDER BY ch.nav_order`,
       [cat.id]
     );
     const { rows: [{ count }] } = await pool.query(
-      `SELECT COUNT(*) as count FROM product_categories WHERE category_id = $1`,
+      `SELECT ${LIVE_IN_TREE.replace('%s', '$1')} AS count`,
       [cat.id]
     );
-    res.json({ data: { ...cat, children, product_count: parseInt(count, 10) } });
+    res.json({ data: { ...cat, children, product_count: count } });
   } catch (err) {
     next(err);
   }
@@ -520,8 +545,12 @@ export const collectionsRouter = Router();
 collectionsRouter.get('/', async (_req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, name, slug, description, banner_img, banner_height, tagline, is_homepage, homepage_order, is_nav
-       FROM collections WHERE is_active = true ORDER BY homepage_order, name`
+      `SELECT c.id, c.name, c.slug, c.description, c.banner_img, c.banner_height, c.tagline,
+              c.is_homepage, c.homepage_order, c.is_nav,
+              (SELECT COUNT(*)::int FROM collection_products cp
+                 JOIN products p ON p.id = cp.product_id AND p.status = 'active'
+                WHERE cp.collection_id = c.id) AS product_count
+       FROM collections c WHERE c.is_active = true ORDER BY c.homepage_order, c.name`
     );
     res.json({ data: rows });
   } catch (err) {
@@ -576,8 +605,14 @@ tagsRouter.get('/', async (_req, res, next) => {
         `SELECT name, label, display_order, is_filter, is_nav
          FROM tag_groups ORDER BY display_order`
       ),
-      pool.query<{ id: string; group_name: string; value: string; hex_color: string | null }>(
-        `SELECT id, group_name, value, hex_color FROM tags ORDER BY group_name, value`
+      // product_count: live products with the tag, so the shop can leave out
+      // tags nothing is for sale under.
+      pool.query<{ id: string; group_name: string; value: string; hex_color: string | null; product_count: number }>(
+        `SELECT t.id, t.group_name, t.value, t.hex_color,
+                (SELECT COUNT(*)::int FROM product_tags pt
+                   JOIN products p ON p.id = pt.product_id AND p.status = 'active'
+                  WHERE pt.tag_id = t.id) AS product_count
+           FROM tags t ORDER BY t.group_name, t.value`
       ),
     ]);
 
@@ -643,9 +678,12 @@ export const badgesRouter = Router();
 badgesRouter.get('/', async (_req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, name, hex_color, text_color, is_filter, is_nav
-       FROM badges WHERE is_active = true
-       ORDER BY display_order, name`
+      `SELECT b.id, b.name, b.hex_color, b.text_color, b.is_filter, b.is_nav,
+              (SELECT COUNT(*)::int FROM product_badges pb
+                 JOIN products p ON p.id = pb.product_id AND p.status = 'active'
+                WHERE pb.badge_id = b.id) AS product_count
+       FROM badges b WHERE b.is_active = true
+       ORDER BY b.display_order, b.name`
     );
     res.json({ data: rows });
   } catch (err) { next(err); }

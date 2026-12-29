@@ -15,6 +15,8 @@ export interface TagItem {
   group_name: string;
   value: string;
   hex_color: string | null;
+  /** Live products with this tag (from /api/tags). */
+  product_count?: number;
 }
 
 export type BannerHeight = 'sm' | 'md' | 'lg' | 'xl';
@@ -36,8 +38,9 @@ export interface CategoryItem {
   banner_height?: BannerHeight;
   nav_order?: number;
   is_active?: boolean;
-  children?: CategoryItem[];
+  /** Live products in this category or its subcategories (from /api/categories). */
   product_count?: number;
+  children?: CategoryItem[];
 }
 
 export interface BadgeItem {
@@ -45,6 +48,7 @@ export interface BadgeItem {
   name: string;
   hex_color: string;
   text_color: string;
+  product_count?: number;
 }
 
 export interface ProductListItem {

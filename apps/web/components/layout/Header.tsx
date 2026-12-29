@@ -1,11 +1,13 @@
 import { serverFetch, type BadgeItem } from '@/lib/api';
 import HeaderClient, { type HeaderNavData } from './HeaderClient';
+import { liveCategories, liveTagGroups, liveItems } from '@/lib/live-filters';
 
 interface CollectionRow {
   id: string;
   name: string;
   slug: string;
   is_nav?: boolean;
+  product_count?: number;
 }
 
 interface CategoryRow {
@@ -13,6 +15,7 @@ interface CategoryRow {
   name: string;
   slug: string;
   is_nav?: boolean;
+  product_count?: number;
   children?: CategoryRow[];
 }
 
@@ -31,7 +34,7 @@ interface TagGroupData {
   label: string;
   is_filter: boolean;
   is_nav: boolean;
-  tags: Array<{ id: string; value: string; hex_color: string | null }>;
+  tags: Array<{ id: string; value: string; hex_color: string | null; product_count?: number }>;
 }
 
 export default async function Header() {
@@ -46,13 +49,15 @@ export default async function Header() {
   const collectionsList = Array.isArray(collections) ? collections : [];
   const categoriesList  = Array.isArray(categories)  ? categories  : [];
 
+  // Menus leave out choices with no live products: they would lead to an
+  // empty page. Each comes back by itself once a product in it goes live.
   const navData: HeaderNavData = {
-    collections: collectionsList.filter((c) => c.is_nav !== false),
-    tagGroups:   tagGroups ?? {},
-    categories:  filterByIsNav(categoriesList),
-    navBadges:   (Array.isArray(badgesRaw) ? badgesRaw : []).filter(
+    collections: liveItems(collectionsList.filter((c) => c.is_nav !== false)),
+    tagGroups:   liveTagGroups(tagGroups ?? {}),
+    categories:  liveCategories(filterByIsNav(categoriesList)),
+    navBadges:   liveItems((Array.isArray(badgesRaw) ? badgesRaw : []).filter(
       (b) => (b as BadgeItem & { is_nav: boolean }).is_nav
-    ) as (BadgeItem & { is_nav: boolean })[],
+    )) as (BadgeItem & { is_nav: boolean })[],
   };
 
   return <HeaderClient {...navData} />;

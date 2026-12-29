@@ -80,3 +80,47 @@ test('a single category or collection still works as before', async () => {
 test('unknown tag ids match nothing rather than everything', async () => {
   expect(await names('tags=00000000-0000-4000-8000-000000000000')).toEqual([]);
 });
+
+describe('live product counts, for leaving out empty filter choices', () => {
+  test('a category counts its subcategories, each product once; drafts do not count', async () => {
+    const { rows: [empty] } = await db.query(
+      "INSERT INTO categories (name, slug) VALUES ('flt-empty', 'flt-empty') RETURNING id");
+    const { rows: [draft] } = await db.query(
+      "INSERT INTO products (name, slug, sku, mrp, status, stock_qty) VALUES ('flt-draft', 'flt-draft', 'flt-draft', 1000, 'draft', 1) RETURNING id");
+    await db.query('INSERT INTO product_categories (product_id, category_id) VALUES ($1, $2)', [draft.id, empty.id]);
+    // The saree in both the parent and the subcategory still counts once.
+    await db.query('INSERT INTO product_categories (product_id, category_id) VALUES ($1, $2)', [ids['saree-silk'], ids['sarees']]);
+
+    const tree = (await request(app).get('/api/categories')).body.data as Array<{ slug: string; product_count: number; children: Array<{ slug: string; product_count: number }> }>;
+    const flat = new Map<string, number>();
+    const walk = (nodes: typeof tree) => nodes.forEach((n) => { flat.set(n.slug, n.product_count); walk(n.children as typeof tree); });
+    walk(tree);
+    expect(flat.get('flt-suits')).toBe(2);
+    expect(flat.get('flt-sarees')).toBe(1);
+    expect(flat.get('flt-silk-sarees')).toBe(1);
+    expect(flat.get('flt-empty')).toBe(0);
+
+    // A category's own page gives the same counts, for it and its children.
+    const sarees = (await request(app).get('/api/categories/flt-sarees')).body.data;
+    expect(sarees.product_count).toBe(1);
+    expect(sarees.children).toEqual([expect.objectContaining({ slug: 'flt-silk-sarees', product_count: 1 })]);
+  });
+
+  test('tags, badges and collections count live products', async () => {
+    const groups = (await request(app).get('/api/tags')).body.data as Record<string, { tags: Array<{ value: string; product_count: number }> }>;
+    const count = (g: string, v: string) => groups[g].tags.find((t) => t.value === v)?.product_count;
+    expect(count('flt_fabric', 'Silk')).toBe(2);
+    expect(count('flt_fabric', 'Cotton')).toBe(2);
+    expect(count('flt_colour', 'Red')).toBe(2);
+
+    const { rows: [b] } = await db.query(
+      "INSERT INTO badges (name, hex_color, text_color, is_active) VALUES ('flt-badge', '#000000', '#ffffff', true) RETURNING id");
+    await db.query('INSERT INTO product_badges (product_id, badge_id) VALUES ($1, $2)', [ids['suit-cotton'], b.id]);
+    const badges = (await request(app).get('/api/badges')).body.data as Array<{ name: string; product_count: number }>;
+    expect(badges.find((x) => x.name === 'flt-badge')?.product_count).toBe(1);
+
+    const cols = (await request(app).get('/api/collections')).body.data as Array<{ slug: string; product_count: number }>;
+    expect(cols.find((c) => c.slug === 'flt-festive')?.product_count).toBe(2);
+    expect(cols.find((c) => c.slug === 'flt-wedding')?.product_count).toBe(1);
+  });
+});

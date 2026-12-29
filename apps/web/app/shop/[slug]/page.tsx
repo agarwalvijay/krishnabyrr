@@ -33,7 +33,7 @@ interface SearchParams {
 
 export async function generateStaticParams(): Promise<Params[]> {
   try {
-    const cats = await serverFetch<CategoryItem[]>('/api/categories', { revalidate: 3600 });
+    const cats = await serverFetch<CategoryItem[]>('/api/categories', { revalidate: 300 });
     // Walk the tree recursively so grandchildren (Department -> Family ->
     // Type, e.g. Fabrics > Cottons > Kota) also get pre-rendered.
     const all: CategoryItem[] = [];
@@ -94,7 +94,7 @@ export default async function CategoryPage({
   const tagsResult = await serverFetch<Record<string, TagGroupData>>('/api/tags', { revalidate: 3600 }).catch(() => ({} as Record<string, TagGroupData>));
   const tagGroupNames = Object.keys(tagsResult ?? {});
 
-  const badgesRaw = await serverFetch<BadgeItem[]>('/api/badges', { revalidate: 3600 }).catch(() => []);
+  const badgesRaw = await serverFetch<BadgeItem[]>('/api/badges', { revalidate: 300 }).catch(() => []);
   const filterBadges = (Array.isArray(badgesRaw) ? badgesRaw : []).filter(
     (b) => (b as BadgeItem & { is_filter: boolean }).is_filter
   ) as (BadgeItem & { is_filter: boolean })[];
@@ -143,7 +143,7 @@ export default async function CategoryPage({
             description:    category.description,
             banner_img:     category.banner_img,
             banner_height:  category.banner_height,
-            children:       category.children?.map(c => ({ id: c.id, name: c.name, slug: c.slug })),
+            children:       category.children?.map(c => ({ id: c.id, name: c.name, slug: c.slug, product_count: c.product_count })),
           }}
         />
       </Suspense>
