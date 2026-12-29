@@ -26,6 +26,7 @@ import Header from '@/components/layout/Header';
 import Footer from '@/components/layout/Footer';
 import { OrganizationJsonLd, WebSiteJsonLd } from '@/components/seo/JsonLd';
 import Analytics from '@/components/Analytics';
+import VersionWatcher from '@/components/VersionWatcher';
 import { CartProvider } from '@/components/cart/CartContext';
 import { CustomerAuthProvider } from '@/contexts/AuthContext';
 import { SiteSettingsProvider } from '@/contexts/SiteSettingsContext';
@@ -83,6 +84,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         </>
       )}
       <body className="flex flex-col min-h-screen">
+        <VersionWatcher />
         {gaId && (
           <Suspense fallback={null}>
             <Analytics gaId={gaId} />

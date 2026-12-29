@@ -1,9 +1,16 @@
 const path = require('path');
 
+// One id per deploy: the commit in CI, a timestamp elsewhere. It names the
+// build's static files and lets open tabs tell when a newer build is live
+// (lib/version-watch.ts, /site-version).
+const BUILD_ID = (process.env.GITHUB_SHA || '').slice(0, 12) || `local-${Date.now()}`;
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Bundle only the minimal runtime needed — server never has to npm install Next.js.
   output: 'standalone',
+  generateBuildId: async () => BUILD_ID,
+  env: { NEXT_PUBLIC_BUILD_ID: BUILD_ID },
   // Monorepo root so the file tracer picks up shared packages.
   outputFileTracingRoot: path.join(__dirname, '../../'),
   images: {

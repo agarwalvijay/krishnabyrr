@@ -347,10 +347,20 @@ jobs:
             api/ "${HOST}:~/krishnabyrr/api/"
 
           # Next.js standalone — node_modules included in bundle, so allow them through.
-          # --delete removes files that no longer exist in the build.
+          # --delete removes files that no longer exist in the build, except the
+          # static files (scripts, styles, fonts): those of earlier builds stay,
+          # so a tab opened before this deploy can still load what it asks for
+          # until it moves to the new version (lib/version-watch.ts). Files no
+          # build has used for 7 days are removed below.
           rsync -az --no-owner --no-group -e "$SSH" \
             --delete \
+            --exclude='/apps/web/.next/static/' \
             apps/web/.next/standalone/ "${HOST}:~/krishnabyrr/apps/web/.next/standalone/"
+          rsync -az --no-owner --no-group -e "$SSH" \
+            apps/web/.next/static/ "${HOST}:~/krishnabyrr/apps/web/.next/standalone/apps/web/.next/static/"
+          # This build's files were just written, so their times are new; only
+          # files left from builds over a week old match -mtime +7.
+          $SSH "$HOST" 'find ~/krishnabyrr/apps/web/.next/standalone/apps/web/.next/static -type f -mtime +7 -delete; find ~/krishnabyrr/apps/web/.next/standalone/apps/web/.next/static -mindepth 1 -type d -empty -delete'
 
           # Admin static dist (served by nginx)
           rsync -az --no-owner --no-group -e "$SSH" \
