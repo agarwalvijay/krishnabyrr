@@ -157,3 +157,71 @@ describe('POST /api/admin/products/:id/clone', () => {
     expect(res.status).toBe(404);
   });
 });
+
+describe('product list: what still needs attention', () => {
+  test('missing=photos,price,category finds products without them, and meta counts them', async () => {
+    const bare = (await create({ name: 'Attention Bare Draft' })).body.data;
+    const { rows: [cat] } = await testPool.query(
+      "INSERT INTO categories (name, slug) VALUES ('Attention Cat', 'attention-cat') RETURNING id");
+    const priced = (await create({ name: 'Attention Priced', mrp: 1000, category_ids: [cat.id] })).body.data;
+    await testPool.query('INSERT INTO product_categories (product_id, category_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [priced.id, cat.id]);
+
+    const list = async (q: string) => (await request(app).get(`/api/admin/products?limit=100&${q}`).set(auth())).body;
+    const ids = (body: { data: Array<{ id: string }> }) => body.data.map((p) => p.id);
+
+    const noPrice = await list('missing=price');
+    expect(ids(noPrice)).toContain(bare.id);
+    expect(ids(noPrice)).not.toContain(priced.id);
+    expect(ids(await list('missing=category'))).not.toContain(priced.id);
+    expect(ids(await list('missing=photos,price,category'))).toContain(bare.id);
+    expect(noPrice.meta.attention.price).toBeGreaterThanOrEqual(1);
+    expect(Object.keys(noPrice.meta.attention).sort()).toEqual(['category', 'photos', 'price']);
+  });
+
+  test('category includes its subcategories', async () => {
+    const { rows: [parent] } = await testPool.query(
+      "INSERT INTO categories (name, slug) VALUES ('Att Parent', 'att-parent') RETURNING id");
+    const { rows: [child] } = await testPool.query(
+      "INSERT INTO categories (name, slug, parent_id) VALUES ('Att Child', 'att-child', $1) RETURNING id", [parent.id]);
+    const p = (await create({ name: 'Attention In Child', mrp: 500 })).body.data;
+    await testPool.query('INSERT INTO product_categories (product_id, category_id) VALUES ($1, $2)', [p.id, child.id]);
+    const res = await request(app).get('/api/admin/products?category=att-parent').set(auth());
+    expect(res.body.data.map((x: { id: string }) => x.id)).toContain(p.id);
+  });
+});
+
+describe('POST /api/admin/products/bulk-status', () => {
+  test('changes what it can and lists the products without a price it skipped', async () => {
+    const a = (await create({ name: 'Bulk Priced', mrp: 900 })).body.data;
+    const b = (await create({ name: 'Bulk No Price' })).body.data;
+    const res = await request(app).post('/api/admin/products/bulk-status').set(auth())
+      .send({ ids: [a.id, b.id], status: 'active' });
+    expect(res.status).toBe(200);
+    expect(res.body.data.updated).toEqual([a.id]);
+    expect(res.body.data.skipped).toEqual([{ id: b.id, name: 'Bulk No Price', reason: 'No price yet' }]);
+    const { rows } = await testPool.query('SELECT id, status FROM products WHERE id = ANY($1::uuid[])', [[a.id, b.id]]);
+    expect(Object.fromEntries(rows.map((r) => [r.id, r.status]))).toEqual({ [a.id]: 'active', [b.id]: 'draft' });
+  });
+
+  test('rejects a bad status or ids, and needs a login', async () => {
+    const a = (await create({ name: 'Bulk Bad' })).body.data;
+    expect((await request(app).post('/api/admin/products/bulk-status').set(auth()).send({ ids: [a.id], status: 'gone' })).status).toBe(422);
+    expect((await request(app).post('/api/admin/products/bulk-status').set(auth()).send({ ids: ['x'], status: 'draft' })).status).toBe(422);
+    expect((await request(app).post('/api/admin/products/bulk-status').send({ ids: [a.id], status: 'draft' })).status).toBe(401);
+  });
+});
+
+describe('PATCH /api/admin/products/:id/images/:imageId', () => {
+  test("sets and clears a photo's alt text, only on that product", async () => {
+    const p = (await create({ name: 'Alt Text Product' })).body.data;
+    const other = (await create({ name: 'Alt Text Other' })).body.data;
+    const { rows: [img] } = await testPool.query(
+      "INSERT INTO product_images (product_id, gcs_path, display_order, is_primary) VALUES ($1, '/x/alt.webp', 0, true) RETURNING id", [p.id]);
+    const url = `/api/admin/products/${p.id}/images/${img.id}`;
+    const set = await request(app).patch(url).set(auth()).send({ alt_text: '  Navy silk suit, folded  ' });
+    expect(set.status).toBe(200);
+    expect(set.body.data.alt_text).toBe('Navy silk suit, folded');
+    expect((await request(app).patch(url).set(auth()).send({ alt_text: '' })).body.data.alt_text).toBeNull();
+    expect((await request(app).patch(`/api/admin/products/${other.id}/images/${img.id}`).set(auth()).send({ alt_text: 'x' })).status).toBe(404);
+  });
+});

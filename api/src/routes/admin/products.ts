@@ -64,6 +64,14 @@ const upload = multer({
   },
 });
 
+/** SQL conditions on `p` for products that miss something. */
+const MISSING: Record<string, string> = {
+  photos:   'NOT EXISTS (SELECT 1 FROM product_images pim WHERE pim.product_id = p.id)',
+  price:    'p.mrp IS NULL',
+  category: 'NOT EXISTS (SELECT 1 FROM product_categories pcm WHERE pcm.product_id = p.id)',
+};
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 // ── GET /api/admin/products ───────────────────────────────────────────────────
 router.get('/', requireAuth, async (req, res, next) => {
   try {
@@ -75,6 +83,7 @@ router.get('/', requireAuth, async (req, res, next) => {
       in_stock,
       stock_min,
       stock_max,
+      missing,
       page = '1',
       limit = '24',
       sort = 'newest',
@@ -117,13 +126,24 @@ router.get('/', requireAuth, async (req, res, next) => {
       params.push(`%${q.trim()}%`); i++;
     }
 
+    // A category includes its subcategories.
     if (category) {
       conditions.push(`EXISTS (
+        WITH RECURSIVE sub AS (
+          SELECT id FROM categories WHERE slug = $${i}
+          UNION ALL
+          SELECT c.id FROM categories c JOIN sub ON c.parent_id = sub.id
+        )
         SELECT 1 FROM product_categories pc2
-        JOIN categories c ON c.id = pc2.category_id
-        WHERE pc2.product_id = p.id AND c.slug = $${i}
+        WHERE pc2.product_id = p.id AND pc2.category_id IN (SELECT id FROM sub)
       )`);
       params.push(category); i++;
+    }
+
+    // What a product still needs before it can sell well: missing=photos,price,category
+    for (const what of (missing ?? '').split(',').map((s) => s.trim()).filter(Boolean)) {
+      const cond = MISSING[what];
+      if (cond) conditions.push(cond);
     }
 
     if (collection) {
@@ -136,7 +156,7 @@ router.get('/', requireAuth, async (req, res, next) => {
     }
 
     // Tag group filters: any key not in known params is treated as a tag group name
-    const KNOWN_PARAMS = new Set(['status','q','category','collection','in_stock','stock_min','stock_max','page','limit','sort']);
+    const KNOWN_PARAMS = new Set(['status','q','category','collection','in_stock','stock_min','stock_max','missing','page','limit','sort']);
     for (const [key, val] of Object.entries(tagFilters)) {
       if (!KNOWN_PARAMS.has(key) && val) {
         conditions.push(`EXISTS (
@@ -207,6 +227,12 @@ router.get('/', requireAuth, async (req, res, next) => {
       [...params, limitNum, offset]
     );
 
+    // How many products (archived ones aside) miss each thing, for the
+    // "Needs attention" filters; independent of the current filters.
+    const { rows: [attention] } = await pool.query(
+      `SELECT ${Object.entries(MISSING).map(([k, c]) => `COUNT(*) FILTER (WHERE ${c})::int AS ${k}`).join(', ')}
+         FROM products p WHERE p.status <> 'archived'`);
+
     res.json({
       data: rows,
       meta: {
@@ -214,6 +240,7 @@ router.get('/', requireAuth, async (req, res, next) => {
         page: pageNum,
         limit: limitNum,
         pages: Math.ceil(parseInt(total, 10) / limitNum),
+        attention,
       },
     });
   } catch (err) {
@@ -345,6 +372,41 @@ router.put('/:id', requireAuth, async (req, res, next) => {
     );
 
     res.json({ data: updated });
+  } catch (err) {
+    if (sendProductConstraintError(err, res)) return;
+    next(err);
+  }
+});
+
+// ── POST /api/admin/products/bulk-status ──────────────────────────────────────
+// Sets the status of many products at once. Each that can change does; one
+// that cannot (going live without a price) is listed in `skipped` with why.
+router.post('/bulk-status', requireAuth, async (req, res, next) => {
+  try {
+    const { ids, status } = req.body as { ids?: unknown; status?: unknown };
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 500 || !ids.every((x) => typeof x === 'string' && UUID_RE.test(x))) {
+      res.status(422).json({ error: { message: 'ids must be a list of product ids', code: 'VALIDATION_ERROR' } });
+      return;
+    }
+    if (typeof status !== 'string' || !['active', 'draft', 'archived'].includes(status)) {
+      res.status(422).json({ error: { message: 'status must be active, draft or archived', code: 'VALIDATION_ERROR' } });
+      return;
+    }
+    const { rows: found } = await pool.query<{ id: string; name: string; mrp: string | null }>(
+      'SELECT id, name, mrp FROM products WHERE id = ANY($1::uuid[])', [ids]);
+    const skipped = found
+      .filter((p) => status === 'active' && p.mrp == null)
+      .map((p) => ({ id: p.id, name: p.name, reason: 'No price yet' }));
+    const skip = new Set(skipped.map((s) => s.id));
+    const toUpdate = found.filter((p) => !skip.has(p.id)).map((p) => p.id);
+    let updated: string[] = [];
+    if (toUpdate.length) {
+      const { rows } = await pool.query<{ id: string }>(
+        'UPDATE products SET status = $1, updated_at = NOW() WHERE id = ANY($2::uuid[]) RETURNING id',
+        [status, toUpdate]);
+      updated = rows.map((x) => x.id);
+    }
+    res.json({ data: { updated, skipped } });
   } catch (err) {
     if (sendProductConstraintError(err, res)) return;
     next(err);
@@ -725,6 +787,28 @@ router.delete('/:id/images/:imageId', requireAuth, async (req, res, next) => {
 });
 
 // ── PUT /api/admin/products/:id/images/reorder ────────────────────────────────
+// PATCH /api/admin/products/:id/images/:imageId — the photo's alt text, read
+// by screen readers and search engines.
+router.patch('/:id/images/:imageId', requireAuth, async (req, res, next) => {
+  try {
+    const { id, imageId } = req.params;
+    const alt = (req.body as { alt_text?: unknown }).alt_text;
+    if (alt !== null && typeof alt !== 'string') {
+      res.status(422).json({ error: { message: 'alt_text must be text', code: 'VALIDATION_ERROR' } });
+      return;
+    }
+    const value = typeof alt === 'string' && alt.trim() ? alt.trim().slice(0, 255) : null;
+    const { rows: [img] } = await pool.query(
+      'UPDATE product_images SET alt_text = $1 WHERE id = $2 AND product_id = $3 RETURNING id, alt_text',
+      [value, imageId, id]);
+    if (!img) {
+      res.status(404).json({ error: { message: 'Photo not found', code: 'NOT_FOUND' } });
+      return;
+    }
+    res.json({ data: img });
+  } catch (err) { next(err); }
+});
+
 router.put('/:id/images/reorder', requireAuth, async (req, res, next) => {
   try {
     const { id } = req.params;

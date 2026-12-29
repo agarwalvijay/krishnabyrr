@@ -4,6 +4,11 @@ const TOKEN_KEY = 'kb_admin_token';
 const DEFAULT_API_ORIGIN = 'http://localhost:3001';
 const API_ORIGIN = import.meta.env.VITE_API_ORIGIN ?? DEFAULT_API_ORIGIN;
 
+/** The storefront, for "View on site" links: the same host in production;
+ *  in local development the storefront runs on port 3000. */
+export const SITE_ORIGIN: string = import.meta.env.VITE_SITE_ORIGIN
+  ?? (API_ORIGIN.includes('localhost') ? 'http://localhost:3000' : API_ORIGIN);
+
 export const api = axios.create({
   baseURL: '/api',
   headers: { 'Content-Type': 'application/json' },

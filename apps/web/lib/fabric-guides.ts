@@ -189,6 +189,20 @@ const FABRIC_GUIDES: FabricGuide[] = [
     care: ['Dry clean only', 'Store in muslin or cotton wrap so the fabric can breathe', 'Avoid prolonged sunlight which can fade dyes'],
     stylingNotes: ['Holds beautifully against heritage jewelry', 'Pairs well with both classic and contemporary blouses'],
   },
+  {
+    // No photo yet: the guide shows as text until one is added in /public/fabrics.
+    slug: 'spun',
+    name: 'Spun',
+    tagline: 'Soft, warm and easy: the fabric for winter days that still call for something beautiful.',
+    origin: 'Woven across northern India for the cooler months, often with Kani and Kashmiri-style prints',
+    feel: 'Soft and gently brushed, with a warm, matte handfeel that is kind to the skin.',
+    drape: 'Relaxed and cosy, falling softly without clinging.',
+    bestFor: ['Winter daywear', 'Casual gatherings', 'Travel in the cold months'],
+    whyItStandsOut:
+      'Spun fabric is woven from short fibres twisted, or spun, into a soft yarn. That gives it warmth and a comforting texture that smooth silks and crisp cottons cannot, while it still takes prints and colour beautifully, so a winter outfit need not be a dull one.',
+    care: ['Dry clean preferred, or a gentle hand wash in cold water', 'Do not wring; dry flat in the shade', 'Light pilling is natural for spun yarn: a fabric shaver lifts it'],
+    stylingNotes: ['Layer with a matching dupatta or a shawl for colder evenings', 'Prints look richest with simple oxidised or silver jewellery'],
+  },
 ];
 
 const NORMALIZED_LOOKUP = new Map<string, FabricGuide>(

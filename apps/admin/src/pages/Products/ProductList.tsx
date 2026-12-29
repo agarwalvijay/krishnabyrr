@@ -1,13 +1,13 @@
-import { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useState, useEffect, useRef } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { AxiosError } from 'axios';
 import toast from 'react-hot-toast';
 import AdminLayout from '../../components/Layout/AdminLayout';
 import StockAdjustModal from '../../components/StockAdjustModal';
 import { useAuth } from '../../contexts/AuthContext';
-import { api, imageUrl } from '../../lib/api';
-import { formatINR, discountPct, stockColorClass, stockLabel } from '../../lib/format';
+import { api, imageUrl, SITE_ORIGIN } from '../../lib/api';
+import { formatINR, discountPct, stockColorClass } from '../../lib/format';
 import { useDebounce } from '../../lib/hooks';
 
 type StatusFilter = 'all' | 'active' | 'draft' | 'archived';
@@ -27,7 +27,7 @@ interface Product {
   name: string;
   slug: string;
   sku: string;
-  mrp: number;
+  mrp: number | null;
   sale_price: number | null;
   stock_qty: number;
   status: 'active' | 'draft' | 'archived';
@@ -38,7 +38,11 @@ interface Product {
 
 interface ProductsResponse {
   data: Product[];
-  meta: { total: number; page: number; limit: number; pages: number };
+  meta: {
+    total: number; page: number; limit: number; pages: number;
+    /** Products (archived aside) missing each thing, whatever the filters. */
+    attention?: { photos: number; price: number; category: number };
+  };
 }
 
 interface ApiErrorBody {
@@ -51,9 +55,9 @@ function StatusBadge({ status }: { status: Product['status'] }) {
   return <span className={cls}>{label}</span>;
 }
 
+// Plain numbers: the shopper's "Only 2 left!" wording is no help here.
 function StockCell({ qty }: { qty: number }) {
-  const cls = stockColorClass(qty);
-  return <span className={cls}>{stockLabel(qty)}</span>;
+  return <span className={`${stockColorClass(qty)} tabular-nums`}>{qty}</span>;
 }
 
 function PriceCell({ mrp, salePrice }: { mrp: number; salePrice: number | null }) {
@@ -404,37 +408,155 @@ function BulkOrgModal({
   );
 }
 
+// ── Inline price editing ───────────────────────────────────────────────────────
+function PriceEditor({ product, onDone }: { product: Product; onDone: () => void }) {
+  const queryClient = useQueryClient();
+  const [mrp, setMrp]   = useState(product.mrp == null ? '' : String(parseFloat(String(product.mrp))));
+  const [sale, setSale] = useState(product.sale_price == null ? '' : String(parseFloat(String(product.sale_price))));
+  const save = useMutation({
+    mutationFn: () => {
+      const m = mrp.trim() === '' ? null : Number(mrp);
+      const s = sale.trim() === '' ? null : Number(sale);
+      if (m != null && !(m > 0)) throw new Error('MRP must be more than 0');
+      if (s != null && (m == null || !(s > 0) || s >= m)) throw new Error('Sale price must be below the MRP');
+      return api.put(`/admin/products/${product.id}`, { mrp: m, sale_price: s });
+    },
+    onSuccess: () => {
+      toast.success('Price saved');
+      queryClient.invalidateQueries({ queryKey: ['admin-products'] });
+      onDone();
+    },
+    onError: (err: unknown) => toast.error(
+      (err as AxiosError<ApiErrorBody>)?.response?.data?.error?.message ?? (err as Error).message ?? 'Could not save the price'),
+  });
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter') { e.preventDefault(); save.mutate(); }
+    if (e.key === 'Escape') onDone();
+  };
+  const cls = 'w-20 border border-gray-200 rounded px-1.5 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-kb-teal';
+  return (
+    <div className="flex items-center gap-1" data-no-row>
+      <input autoFocus value={mrp} onChange={(e) => setMrp(e.target.value)} onKeyDown={onKey}
+        inputMode="decimal" placeholder="MRP" aria-label="MRP" className={cls} />
+      <input value={sale} onChange={(e) => setSale(e.target.value)} onKeyDown={onKey}
+        inputMode="decimal" placeholder="Sale" aria-label="Sale price" className={cls} />
+      <button type="button" onClick={() => save.mutate()} disabled={save.isPending}
+        className="px-1.5 text-kb-teal font-semibold disabled:opacity-50" aria-label="Save price">✓</button>
+      <button type="button" onClick={onDone} className="px-1 text-kb-muted" aria-label="Cancel">✕</button>
+    </div>
+  );
+}
+
+// ── Inline stock editing ───────────────────────────────────────────────────────
+// Goes through stock-adjust, so the change is in the stock history like any other.
+function StockEditor({ product, onDone }: { product: Product; onDone: () => void }) {
+  const queryClient = useQueryClient();
+  const [qty, setQty] = useState(String(product.stock_qty));
+  const save = useMutation({
+    mutationFn: () => {
+      const n = Number(qty);
+      if (!Number.isInteger(n) || n < 0) throw new Error('Stock must be a whole number, 0 or more');
+      const change = n - product.stock_qty;
+      if (change === 0) return Promise.resolve(null);
+      return api.post(`/admin/products/${product.id}/stock-adjust`, { change, reason: 'Set in the product list' });
+    },
+    onSuccess: (res) => {
+      if (res) toast.success('Stock saved');
+      queryClient.invalidateQueries({ queryKey: ['admin-products'] });
+      onDone();
+    },
+    onError: (err: unknown) => toast.error(
+      (err as AxiosError<ApiErrorBody>)?.response?.data?.error?.message ?? (err as Error).message ?? 'Could not save the stock'),
+  });
+  return (
+    <div className="flex items-center gap-1" data-no-row>
+      <input autoFocus value={qty} onChange={(e) => setQty(e.target.value)} inputMode="numeric" aria-label="Stock"
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); save.mutate(); } if (e.key === 'Escape') onDone(); }}
+        className="w-14 border border-gray-200 rounded px-1.5 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-kb-teal" />
+      <button type="button" onClick={() => save.mutate()} disabled={save.isPending}
+        className="px-1.5 text-kb-teal font-semibold disabled:opacity-50" aria-label="Save stock">✓</button>
+      <button type="button" onClick={onDone} className="px-1 text-kb-muted" aria-label="Cancel">✕</button>
+    </div>
+  );
+}
+
+// ── Row menu ───────────────────────────────────────────────────────────────────
+function RowMenu({ children }: { children: (close: () => void) => React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const onKey  = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [open]);
+  return (
+    <div className="relative" ref={ref} data-no-row>
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-label="More actions" aria-expanded={open}
+        className="w-7 h-7 rounded border border-gray-200 text-kb-muted hover:text-kb-charcoal hover:border-gray-300 leading-none">⋯</button>
+      {open && (
+        <div className="absolute right-0 top-8 z-20 w-48 rounded-md border border-gray-100 bg-white py-1 shadow-lg text-sm">
+          {children(() => setOpen(false))}
+        </div>
+      )}
+    </div>
+  );
+}
+const menuItem = 'block w-full text-left px-3 py-1.5 hover:bg-gray-50 text-kb-charcoal';
+
+const ATTENTION: Array<{ key: 'photos' | 'price' | 'category'; label: string }> = [
+  { key: 'photos',   label: 'No photos' },
+  { key: 'price',    label: 'No price' },
+  { key: 'category', label: 'No category' },
+];
+
 export default function ProductList() {
   const navigate      = useNavigate();
   const queryClient   = useQueryClient();
   const { user }      = useAuth();
   const isSuperAdmin  = user?.role === 'super_admin';
 
-  // Filters
-  const [search, setSearch]           = useState('');
-  const [status, setStatus]           = useState<StatusFilter>('all');
-  const [stockFilter, setStockFilter] = useState<StockFilter>('all');
-  const [collection, setCollection]   = useState('');
-  const [tagFilters, setTagFilters]   = useState<Record<string, string>>({});
-  const [page, setPage]               = useState(1);
-  const [sortCol, setSortCol]         = useState<SortCol>('created_at');
-  const [sortDir, setSortDir]         = useState<SortDir>('desc');
-  const debouncedSearch               = useDebounce(search, 400);
+  // Filters live in the page address, so Back from a product, a reload or a
+  // bookmark brings the same view back.
+  const [sp, setSp] = useSearchParams();
+  const get = (k: string) => sp.get(k) ?? '';
+  const status      = (get('status') || 'all') as StatusFilter;
+  const stockFilter = (get('stock') || 'all') as StockFilter;
+  const collection  = get('collection');
+  const category    = get('category');
+  const missing     = get('missing');
+  const page        = Math.max(1, parseInt(get('page') || '1', 10) || 1);
+  const sortCol     = (get('sort_col') || 'created_at') as SortCol;
+  const sortDir     = (get('sort_dir') || (sortCol === 'created_at' ? 'desc' : 'asc')) as SortDir;
+  const tagFilters: Record<string, string> = {};
+  sp.forEach((v, k) => { if (k.startsWith('tag_') && v) tagFilters[k.slice(4)] = v; });
 
-  // Reset to page 1 only when the debounced query actually changes,
-  // not on every keystroke — avoids state churn while the user is still typing
-  useEffect(() => { setPage(1); }, [debouncedSearch]);
+  const update = (changes: Record<string, string | null>) => {
+    setSp((prev) => {
+      const n = new URLSearchParams(prev);
+      for (const [k, v] of Object.entries(changes)) {
+        if (v == null || v === '' || v === 'all') n.delete(k); else n.set(k, v);
+      }
+      if (!('page' in changes)) n.delete('page');
+      return n;
+    }, { replace: true });
+  };
+  const setPage = (p: number) => update({ page: p > 1 ? String(p) : null });
 
-  // Selection
-  const [selected, setSelected]   = useState<Set<string>>(new Set());
+  const [search, setSearch] = useState(get('q'));
+  const debouncedSearch     = useDebounce(search, 400);
+  useEffect(() => {
+    if (debouncedSearch !== get('q')) update({ q: debouncedSearch.trim() || null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedSearch]);
 
-  // Stock modal
+  const [selected, setSelected]                 = useState<Set<string>>(new Set());
   const [adjustingProduct, setAdjustingProduct] = useState<Product | null>(null);
+  const [bulkOrgOpen, setBulkOrgOpen]           = useState(false);
+  const [editing, setEditing]                   = useState<{ id: string; what: 'price' | 'stock' } | null>(null);
 
-  // Bulk org modal
-  const [bulkOrgOpen, setBulkOrgOpen] = useState(false);
-
-  // Fetch collections + tag groups for filter dropdowns
   const { data: collectionsData } = useQuery<{ data: CollectionItem[] }>({
     queryKey: ['collections-list'],
     queryFn: () => api.get('/collections').then((r) => r.data),
@@ -445,32 +567,45 @@ export default function ProductList() {
     queryFn: () => api.get('/tags').then((r) => r.data),
     staleTime: 5 * 60 * 1000,
   });
+  const { data: categoriesData } = useQuery<Array<{ id: string; name: string; slug: string; parent_id?: string | null }>>({
+    queryKey: ['admin-categories'],
+    queryFn: () => api.get('/admin/categories').then((r) => r.data.data),
+    staleTime: 5 * 60 * 1000,
+  });
   const collections = collectionsData?.data ?? [];
   const tagGroups = tagsData?.data ?? {};
   const filterGroups = Object.entries(tagGroups).filter(([, g]) => g.is_filter && g.tags.length > 0);
+  // Categories in tree order, children under their parent.
+  const categoryOptions: Array<{ slug: string; label: string }> = [];
+  {
+    const all = categoriesData ?? [];
+    const walk = (parent: string | null, depth: number) => {
+      for (const c of all.filter((x) => (x.parent_id ?? null) === parent)) {
+        categoryOptions.push({ slug: c.slug, label: `${depth ? '\u00a0\u00a0'.repeat(depth) + '↳ ' : ''}${c.name}` });
+        walk(c.id, depth + 1);
+      }
+    };
+    walk(null, 0);
+  }
 
-  const hasFilters = debouncedSearch || status !== 'all' || stockFilter !== 'all'
-    || collection || Object.values(tagFilters).some(Boolean);
+  const hasFilters = !!(get('q') || search || status !== 'all' || stockFilter !== 'all'
+    || collection || category || missing || Object.values(tagFilters).some(Boolean));
 
   const handleSortCol = (col: SortCol) => {
-    if (col === sortCol) {
-      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortCol(col);
-      setSortDir(col === 'created_at' ? 'desc' : 'asc');
-    }
-    setPage(1);
+    if (col === sortCol) update({ sort_col: col, sort_dir: sortDir === 'asc' ? 'desc' : 'asc' });
+    else update({ sort_col: col === 'created_at' ? null : col, sort_dir: null });
   };
 
   const sortParam = sortCol === 'created_at'
     ? (sortDir === 'desc' ? 'newest' : 'oldest')
     : `${sortCol}_${sortDir}`;
 
-  // Build query params
   const params: Record<string, string> = { page: String(page), limit: '24', sort: sortParam };
   if (status !== 'all') params.status = status;
-  if (debouncedSearch)  params.q = debouncedSearch;
+  if (get('q'))         params.q = get('q');
   if (collection)       params.collection = collection;
+  if (category)         params.category = category;
+  if (missing)          params.missing = missing;
   if (stockFilter === 'in_stock')      params.in_stock = 'true';
   if (stockFilter === 'out_of_stock')  { params.stock_max = '0'; }
   if (stockFilter === 'low_stock')     { params.stock_min = '1'; params.stock_max = '3'; }
@@ -479,22 +614,27 @@ export default function ProductList() {
   const { data, isLoading, isFetching, isError, error } = useQuery<ProductsResponse, AxiosError>({
     queryKey: ['admin-products', params],
     queryFn: () => api.get('/admin/products', { params }).then((r) => r.data),
+    placeholderData: (prev) => prev,
   });
 
-  // Bulk mutation
+  // Bulk status: each product that can change does; the rest are listed.
   const bulkMutation = useMutation({
-    mutationFn: async ({ ids, newStatus }: { ids: string[]; newStatus: string }) => {
-      for (const id of ids) {
-        await api.put(`/admin/products/${id}`, { status: newStatus });
+    mutationFn: ({ ids, newStatus }: { ids: string[]; newStatus: string }) =>
+      api.post('/admin/products/bulk-status', { ids, status: newStatus })
+        .then((r) => r.data.data as { updated: string[]; skipped: Array<{ id: string; name: string; reason: string }> }),
+    onSuccess: ({ updated, skipped }, { newStatus }) => {
+      const verb = { active: 'Activated', draft: 'Moved to draft', archived: 'Archived' }[newStatus] ?? 'Updated';
+      if (updated.length) toast.success(`${verb}: ${updated.length} product${updated.length === 1 ? '' : 's'}`);
+      if (skipped.length) {
+        toast.error(`Not changed (${skipped[0].reason.toLowerCase()}): ${skipped.map((s) => s.name).join(', ')}`, { duration: 8000 });
+        setSelected(new Set(skipped.map((s) => s.id)));   // keep the ones still to fix selected
+      } else {
+        setSelected(new Set());
       }
-    },
-    onSuccess: (_, { newStatus }) => {
-      toast.success(`Updated ${selected.size} product(s) to "${newStatus}"`);
-      setSelected(new Set());
       queryClient.invalidateQueries({ queryKey: ['admin-products'] });
     },
     onError: (err: unknown) => toast.error(
-      (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message ?? 'Bulk update failed'),
+      (err as AxiosError<ApiErrorBody>)?.response?.data?.error?.message ?? 'Bulk update failed'),
   });
 
   // Clone: the server copies everything but the photos into a new draft,
@@ -518,46 +658,27 @@ export default function ProductList() {
       const res = await api.delete(`/admin/products/${id}${qs}`);
       return res.data.data as { id: string; name: string; files_deleted: number };
     },
-    onSuccess: (data) => {
-      toast.success(`Deleted "${data.name}" (+${data.files_deleted} file${data.files_deleted === 1 ? '' : 's'})`);
+    onSuccess: (d) => {
+      toast.success(`Deleted "${d.name}" (+${d.files_deleted} file${d.files_deleted === 1 ? '' : 's'})`);
       queryClient.invalidateQueries({ queryKey: ['admin-products'] });
-    },
-    onError: (err: AxiosError<ApiErrorBody>) => {
-      const code = err.response?.data?.error?.code;
-      const msg  = err.response?.data?.error?.message ?? 'Delete failed.';
-      if (code === 'PRODUCT_HAS_ORDERS') {
-        // Let the caller (the delete button) decide whether to force.
-        throw err;
-      }
-      toast.error(msg);
     },
   });
 
   const handleDelete = async (product: Product) => {
     const confirmed = window.confirm(
-      `Hard delete "${product.name}"?\n\n` +
-      `This permanently removes:\n` +
-      `  • the product row and all cascaded relations\n` +
-      `  • image files on disk\n\n` +
-      `Cannot be undone. Continue?`
+      `Delete "${product.name}" for good?\n\n` +
+      `This removes the product, its photos and everything linked to it.\n` +
+      `It cannot be undone. To hide it instead, archive it.`
     );
     if (!confirmed) return;
-
     try {
       await deleteMutation.mutateAsync({ id: product.id, force: false });
     } catch (err: unknown) {
       const e = err as AxiosError<ApiErrorBody>;
       if (e.response?.data?.error?.code === 'PRODUCT_HAS_ORDERS') {
-        const forceConfirm = window.confirm(
-          `${e.response.data.error.message}\n\n` +
-          `Proceed and also remove the order line items?`
-        );
-        if (forceConfirm) {
-          try {
-            await deleteMutation.mutateAsync({ id: product.id, force: true });
-          } catch {
-            // toast already shown by onError for non-PRODUCT_HAS_ORDERS
-          }
+        if (window.confirm(`${e.response.data.error.message}\n\nProceed and also remove the order line items?`)) {
+          try { await deleteMutation.mutateAsync({ id: product.id, force: true }); }
+          catch (e2) { toast.error((e2 as AxiosError<ApiErrorBody>).response?.data?.error?.message ?? 'Delete failed.'); }
         }
       } else {
         toast.error(e.response?.data?.error?.message ?? 'Delete failed.');
@@ -566,7 +687,8 @@ export default function ProductList() {
   };
 
   const products: Product[] = data?.data ?? [];
-  const meta = data?.meta ?? { total: 0, pages: 1 };
+  const meta = data?.meta ?? { total: 0, page: 1, limit: 24, pages: 1 };
+  const attention = data?.meta?.attention;
   const errorMessage =
     ((error?.response?.data as ApiErrorBody | undefined)?.error?.message) ??
     'Please try again.';
@@ -578,14 +700,22 @@ export default function ProductList() {
   };
   const toggleOne   = (id: string) => {
     const next = new Set(selected);
-    next.has(id) ? next.delete(id) : next.add(id);
+    if (next.has(id)) next.delete(id); else next.add(id);
     setSelected(next);
   };
 
-  const clearFilters = () => {
-    setSearch(''); setStatus('all'); setStockFilter('all');
-    setCollection(''); setTagFilters({}); setPage(1);
+  const clearFilters = () => { setSearch(''); setSp(new URLSearchParams(), { replace: true }); };
+
+  // A click anywhere on a row opens the product, except on its controls.
+  const openRow = (e: React.MouseEvent, p: Product) => {
+    if ((e.target as HTMLElement).closest('button, input, a, select, label, [data-no-row]')) return;
+    if (window.getSelection()?.toString()) return;   // selecting text, not opening
+    navigate(`/products/${p.id}/edit`);
   };
+
+  const selectCls = (on: boolean) =>
+    `select-inline border rounded-md text-xs px-2.5 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-kb-teal transition-colors ${
+      on ? 'border-kb-teal text-kb-teal font-medium' : 'border-gray-200 text-kb-muted'}`;
 
   return (
     <AdminLayout
@@ -601,42 +731,36 @@ export default function ProductList() {
     >
       {/* Filters bar */}
       <div className="space-y-2 mb-4">
-        {/* Row 1: search + status + stock + spinner */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
-            <svg className="absolute left-2.5 top-2 w-3.5 h-3.5 text-kb-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-kb-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
             <input
-              type="text"
+              type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search name or SKU…"
               autoComplete="off"
-              className="pl-8 pr-3 py-1.5 border border-gray-200 rounded-md text-sm w-48 focus:outline-none focus:ring-2 focus:ring-kb-teal"
+              style={{ paddingLeft: 30 }}
+              className="pr-3 py-1.5 border border-gray-200 rounded-md text-sm w-56 focus:outline-none focus:ring-2 focus:ring-kb-teal"
             />
           </div>
 
-          <select
-            value={status}
-            onChange={(e) => { setStatus(e.target.value as StatusFilter); setPage(1); }}
-            className="select-inline border border-gray-200 rounded-md text-sm px-2.5 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-kb-teal"
-          >
-            <option value="all">All Statuses</option>
+          <select value={status} onChange={(e) => update({ status: e.target.value })}
+            className="select-inline border border-gray-200 rounded-md text-sm px-2.5 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-kb-teal">
+            <option value="all">All statuses</option>
             <option value="active">Active</option>
             <option value="draft">Draft</option>
             <option value="archived">Archived</option>
           </select>
 
-          <select
-            value={stockFilter}
-            onChange={(e) => { setStockFilter(e.target.value as StockFilter); setPage(1); }}
-            className="select-inline border border-gray-200 rounded-md text-sm px-2.5 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-kb-teal"
-          >
-            <option value="all">All Stock</option>
-            <option value="in_stock">In Stock</option>
-            <option value="low_stock">Low Stock</option>
-            <option value="out_of_stock">Out of Stock</option>
+          <select value={stockFilter} onChange={(e) => update({ stock: e.target.value })}
+            className="select-inline border border-gray-200 rounded-md text-sm px-2.5 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-kb-teal">
+            <option value="all">All stock</option>
+            <option value="in_stock">In stock</option>
+            <option value="low_stock">Low stock (1–3)</option>
+            <option value="out_of_stock">Out of stock</option>
           </select>
 
           {isFetching && !isLoading && (
@@ -650,44 +774,41 @@ export default function ProductList() {
           )}
         </div>
 
-        {/* Row 2: collection + tag group filters */}
         <div className="flex flex-wrap items-center gap-2">
-          {/* Collection */}
-          {collections.length > 0 && (
-            <select
-              value={collection}
-              onChange={(e) => { setCollection(e.target.value); setPage(1); }}
-              className={`select-inline border rounded-md text-xs px-2.5 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-kb-teal transition-colors ${
-                collection ? 'border-kb-teal text-kb-teal font-medium' : 'border-gray-200 text-kb-muted'
-              }`}
-            >
-              <option value="">Collection</option>
-              {collections.map((c) => (
-                <option key={c.id} value={c.slug}>{c.name}</option>
-              ))}
+          {categoryOptions.length > 0 && (
+            <select value={category} onChange={(e) => update({ category: e.target.value })} className={selectCls(!!category)}>
+              <option value="">Category</option>
+              {categoryOptions.map((c) => <option key={c.slug} value={c.slug}>{c.label}</option>)}
             </select>
           )}
-
-          {/* Tag group dropdowns */}
+          {collections.length > 0 && (
+            <select value={collection} onChange={(e) => update({ collection: e.target.value })} className={selectCls(!!collection)}>
+              <option value="">Collection</option>
+              {collections.map((c) => <option key={c.id} value={c.slug}>{c.name}</option>)}
+            </select>
+          )}
           {filterGroups.map(([key, group]) => (
-            <select
-              key={key}
-              value={tagFilters[key] ?? ''}
-              onChange={(e) => {
-                setTagFilters((prev) => ({ ...prev, [key]: e.target.value }));
-                setPage(1);
-              }}
-              className={`select-inline border rounded-md text-xs px-2.5 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-kb-teal transition-colors ${
-                tagFilters[key] ? 'border-kb-teal text-kb-teal font-medium' : 'border-gray-200 text-kb-muted'
-              }`}
-            >
+            <select key={key} value={tagFilters[key] ?? ''} onChange={(e) => update({ [`tag_${key}`]: e.target.value })}
+              className={selectCls(!!tagFilters[key])}>
               <option value="">{group.label}</option>
-              {group.tags.map((t) => (
-                <option key={t.id} value={t.value}>{t.value}</option>
-              ))}
+              {group.tags.map((t) => <option key={t.id} value={t.value}>{t.value}</option>)}
             </select>
           ))}
         </div>
+
+        {/* Needs attention: what keeps products from selling well */}
+        {attention && ATTENTION.some((a) => attention[a.key] > 0 || missing === a.key) && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-kb-muted">Needs attention:</span>
+            {ATTENTION.filter((a) => attention[a.key] > 0 || missing === a.key).map((a) => (
+              <button key={a.key} type="button" onClick={() => update({ missing: missing === a.key ? null : a.key })}
+                className={`px-2.5 py-1 rounded-full border transition-colors ${
+                  missing === a.key ? 'border-kb-amber bg-amber-50 text-kb-amber font-medium' : 'border-gray-200 text-kb-charcoal hover:border-gray-300'}`}>
+                {a.label} · {attention[a.key]}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Bulk actions bar */}
@@ -703,9 +824,9 @@ export default function ProductList() {
                 key={s}
                 onClick={() => bulkMutation.mutate({ ids: [...selected], newStatus: s })}
                 disabled={bulkMutation.isPending}
-                className="px-3 py-1 rounded-md border text-xs font-medium hover:bg-white transition-colors capitalize"
+                className="px-3 py-1 rounded-md border text-xs font-medium hover:bg-white transition-colors"
               >
-                {s === 'active' ? 'Activate' : s === 'draft' ? 'Deactivate' : 'Archive'}
+                {s === 'active' ? 'Activate' : s === 'draft' ? 'Move to draft' : 'Archive'}
               </button>
             ))}
             <button
@@ -714,27 +835,18 @@ export default function ProductList() {
             >
               Organise
             </button>
-            {selected.size === 1 && (
-              <button
-                onClick={() => cloneMutation.mutate([...selected][0])}
-                disabled={cloneMutation.isPending}
-                className="px-3 py-1 rounded-md border text-xs font-medium hover:bg-white transition-colors text-kb-teal border-kb-teal/40 disabled:opacity-50"
-              >
-                {cloneMutation.isPending ? 'Cloning…' : 'Clone'}
-              </button>
-            )}
           </div>
-          <button onClick={() => setSelected(new Set())} className="ml-auto text-kb-muted hover:text-kb-charcoal">
+          <button onClick={() => setSelected(new Set())} className="ml-auto text-kb-muted hover:text-kb-charcoal" aria-label="Clear selection">
             ✕
           </button>
         </div>
       )}
 
       {/* Table */}
-      <div className="card overflow-hidden">
+      <div className="card">
         {isError && (
           <div className="px-4 py-3 text-sm border-b border-red-100 bg-red-50 text-red-700">
-            Failed to load filtered products. {errorMessage}
+            Failed to load products. {errorMessage}
           </div>
         )}
         {isLoading ? (
@@ -751,7 +863,7 @@ export default function ProductList() {
               {hasFilters ? 'No products match your filters' : 'No products yet'}
             </p>
             {hasFilters ? (
-              <button onClick={clearFilters} className="text-sm text-kb-teal hover:underline">Clear Filters</button>
+              <button onClick={clearFilters} className="text-sm text-kb-teal hover:underline">Clear filters</button>
             ) : (
               <Link to="/products/new" className="text-sm text-kb-teal hover:underline">Add your first product</Link>
             )}
@@ -761,152 +873,135 @@ export default function ProductList() {
             <thead>
               <tr className="border-b border-gray-100">
                 <th className="px-4 py-3 text-left w-10">
-                  <input type="checkbox" checked={allSelected} onChange={toggleAll} className="rounded" />
+                  <input type="checkbox" checked={allSelected} onChange={toggleAll} className="rounded" aria-label="Select all" />
                 </th>
-                <th className="px-4 py-3 text-left w-14"></th>
-                {(['name', 'mrp', 'stock_qty', 'status'] as SortCol[]).map((col, idx) => {
-                  const labels: Partial<Record<SortCol, string>> = {
-                    name: 'Name / SKU', mrp: 'Price', stock_qty: 'Stock', status: 'Status',
-                  };
+                <th className="px-2 py-3 text-left w-14"></th>
+                {([['name', 'Name / SKU'], [null, 'Category'], ['mrp', 'Price'], ['stock_qty', 'Stock'], ['status', 'Status']] as Array<[SortCol | null, string]>).map(([col, label]) => {
+                  if (!col) return <th key={label} className="px-4 py-3 text-left font-medium text-kb-muted">{label}</th>;
                   const active = sortCol === col;
                   return (
-                    <>
-                      <th
-                        key={col}
-                        onClick={() => handleSortCol(col)}
-                        className={`px-4 py-3 text-left font-medium cursor-pointer select-none whitespace-nowrap transition-colors ${
-                          active ? 'text-kb-teal' : 'text-kb-muted hover:text-kb-charcoal'
-                        }`}
-                      >
-                        <span className="inline-flex items-center gap-1">
-                          {labels[col]}
-                          <span className="text-[10px]">
-                            {active ? (sortDir === 'asc' ? '▲' : '▼') : '⇅'}
-                          </span>
-                        </span>
-                      </th>
-                      {/* Insert non-sortable Category column after Name */}
-                      {idx === 0 && (
-                        <th key="category" className="px-4 py-3 text-left font-medium text-kb-muted">
-                          Category
-                        </th>
-                      )}
-                    </>
+                    <th key={col} onClick={() => handleSortCol(col)}
+                      className={`px-4 py-3 text-left font-medium cursor-pointer select-none whitespace-nowrap transition-colors ${
+                        active ? 'text-kb-teal' : 'text-kb-muted hover:text-kb-charcoal'}`}>
+                      <span className="inline-flex items-center gap-1">
+                        {label}
+                        <span className="text-[10px]">{active ? (sortDir === 'asc' ? '▲' : '▼') : '⇅'}</span>
+                      </span>
+                    </th>
                   );
                 })}
-                <th className="px-4 py-3 text-right font-medium text-kb-muted">Actions</th>
+                <th className="px-4 py-3 w-12"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-50">
-              {products.map((p) => (
-                <tr key={p.id} className="hover:bg-gray-50 transition-colors">
-                  <td className="px-4 py-3">
-                    <input
-                      type="checkbox"
-                      checked={selected.has(p.id)}
-                      onChange={() => toggleOne(p.id)}
-                      className="rounded"
-                    />
-                  </td>
-                  <td className="px-4 py-3">
-                    <ProductThumb image={p.primary_image} name={p.name} />
-                  </td>
-                  <td className="px-4 py-3">
-                    <p className="font-medium text-kb-charcoal line-clamp-1">{p.name}</p>
-                    <p className="text-xs text-kb-muted mt-0.5">{p.sku}</p>
-                  </td>
-                  <td className="px-4 py-3 text-kb-muted">
-                    {p.first_category ?? '—'}
-                  </td>
-                  <td className="px-4 py-3">
-                    <PriceCell mrp={parseFloat(String(p.mrp))} salePrice={p.sale_price ? parseFloat(String(p.sale_price)) : null} />
-                  </td>
-                  <td className="px-4 py-3">
-                    <StockCell qty={p.stock_qty} />
-                  </td>
-                  <td className="px-4 py-3">
-                    <StatusBadge status={p.status} />
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        onClick={() => navigate(`/products/${p.id}/edit`)}
-                        className="text-xs px-2.5 py-1 rounded border border-gray-200 text-kb-muted hover:text-kb-charcoal hover:border-gray-300 transition-colors"
-                      >
-                        Edit
-                      </button>
-                      <button
-                        onClick={() => setAdjustingProduct(p)}
-                        className="text-xs px-2.5 py-1 rounded border border-gray-200 text-kb-muted hover:text-kb-charcoal hover:border-gray-300 transition-colors"
-                      >
-                        Stock
-                      </button>
-                      {isSuperAdmin && (
-                        <button
-                          onClick={() => handleDelete(p)}
-                          disabled={deleteMutation.isPending}
-                          title="Hard delete (super_admin only)"
-                          className="text-xs px-2.5 py-1 rounded border border-red-200 text-red-600 hover:bg-red-50 hover:border-red-300 transition-colors disabled:opacity-50"
-                        >
-                          Delete
+              {products.map((p) => {
+                const editingPrice = editing?.id === p.id && editing.what === 'price';
+                const editingStock = editing?.id === p.id && editing.what === 'stock';
+                return (
+                  <tr key={p.id} onClick={(e) => openRow(e, p)} className="hover:bg-gray-50 transition-colors cursor-pointer">
+                    <td className="px-4 py-3">
+                      <input type="checkbox" checked={selected.has(p.id)} onChange={() => toggleOne(p.id)} className="rounded"
+                        aria-label={`Select ${p.name}`} />
+                    </td>
+                    <td className="px-2 py-3">
+                      <ProductThumb image={p.primary_image} name={p.name} />
+                    </td>
+                    <td className="px-4 py-3 max-w-xs">
+                      <Link to={`/products/${p.id}/edit`} className="font-medium text-kb-charcoal line-clamp-2 hover:text-kb-teal">{p.name}</Link>
+                      <p className="text-xs text-kb-muted mt-0.5">{p.sku}</p>
+                    </td>
+                    <td className="px-4 py-3 text-kb-muted">
+                      {p.first_category ?? <span className="text-kb-amber text-xs">None</span>}
+                    </td>
+                    <td className="px-4 py-3">
+                      {editingPrice ? (
+                        <PriceEditor product={p} onDone={() => setEditing(null)} />
+                      ) : (
+                        <button type="button" onClick={() => setEditing({ id: p.id, what: 'price' })} title="Click to change the price"
+                          className="text-left rounded px-1 -mx-1 hover:bg-white hover:ring-1 hover:ring-gray-200">
+                          <PriceCell mrp={parseFloat(String(p.mrp))} salePrice={p.sale_price ? parseFloat(String(p.sale_price)) : null} />
                         </button>
                       )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td className="px-4 py-3">
+                      {editingStock ? (
+                        <StockEditor product={p} onDone={() => setEditing(null)} />
+                      ) : (
+                        <button type="button" onClick={() => setEditing({ id: p.id, what: 'stock' })} title="Click to change the stock"
+                          className="rounded px-1 -mx-1 hover:bg-white hover:ring-1 hover:ring-gray-200">
+                          <StockCell qty={p.stock_qty} />
+                        </button>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <StatusBadge status={p.status} />
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <RowMenu>
+                        {(close) => (
+                          <>
+                            <Link to={`/products/${p.id}/edit`} className={menuItem}>Edit</Link>
+                            {p.status === 'active' && (
+                              <a href={`${SITE_ORIGIN}/product/${p.slug}`} target="_blank" rel="noreferrer" className={menuItem} onClick={close}>
+                                View on site ↗
+                              </a>
+                            )}
+                            <button type="button" className={menuItem} onClick={() => { close(); setAdjustingProduct(p); }}>
+                              Adjust stock, with a reason…
+                            </button>
+                            <button type="button" className={menuItem} disabled={cloneMutation.isPending}
+                              onClick={() => { close(); cloneMutation.mutate(p.id); }}>
+                              Clone
+                            </button>
+                            {isSuperAdmin && (
+                              <>
+                                <div className="my-1 border-t border-gray-100" />
+                                <button type="button" className={`${menuItem} text-red-600 hover:bg-red-50`}
+                                  onClick={() => { close(); handleDelete(p); }}>
+                                  Delete for good…
+                                </button>
+                              </>
+                            )}
+                          </>
+                        )}
+                      </RowMenu>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
       </div>
 
-      {/* Pagination */}
-      {meta.pages > 1 && (
+      {/* Count and pages */}
+      {meta.total > 0 && (
         <div className="flex items-center justify-between mt-4 text-sm">
           <p className="text-kb-muted">
-            {meta.total} product{meta.total === 1 ? '' : 's'} total
+            {meta.total} product{meta.total === 1 ? '' : 's'}
           </p>
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              disabled={page === 1}
-              className="px-3 py-1 rounded border border-gray-200 text-kb-muted hover:bg-gray-50 disabled:opacity-40"
-            >
-              ‹
-            </button>
-            {Array.from({ length: meta.pages }, (_, i) => i + 1).map((p) => (
-              <button
-                key={p}
-                onClick={() => setPage(p)}
-                className={`px-3 py-1 rounded border text-sm transition-colors
-                  ${p === page
-                    ? 'border-kb-teal text-kb-teal font-medium'
-                    : 'border-gray-200 text-kb-muted hover:bg-gray-50'
-                  }`}
-              >
-                {p}
-              </button>
-            ))}
-            <button
-              onClick={() => setPage((p) => Math.min(meta.pages, p + 1))}
-              disabled={page === meta.pages}
-              className="px-3 py-1 rounded border border-gray-200 text-kb-muted hover:bg-gray-50 disabled:opacity-40"
-            >
-              ›
-            </button>
-          </div>
+          {meta.pages > 1 && (
+            <div className="flex items-center gap-1">
+              <button onClick={() => setPage(Math.max(1, page - 1))} disabled={page === 1}
+                className="px-3 py-1 rounded border border-gray-200 text-kb-muted hover:bg-gray-50 disabled:opacity-40">‹</button>
+              {Array.from({ length: meta.pages }, (_, i) => i + 1).map((n) => (
+                <button key={n} onClick={() => setPage(n)}
+                  className={`px-3 py-1 rounded border text-sm transition-colors ${
+                    n === page ? 'border-kb-teal text-kb-teal font-medium' : 'border-gray-200 text-kb-muted hover:bg-gray-50'}`}>
+                  {n}
+                </button>
+              ))}
+              <button onClick={() => setPage(Math.min(meta.pages, page + 1))} disabled={page === meta.pages}
+                className="px-3 py-1 rounded border border-gray-200 text-kb-muted hover:bg-gray-50 disabled:opacity-40">›</button>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Stock adjust modal */}
       {adjustingProduct && (
-        <StockAdjustModal
-          product={adjustingProduct}
-          onClose={() => setAdjustingProduct(null)}
-        />
+        <StockAdjustModal product={adjustingProduct} onClose={() => setAdjustingProduct(null)} />
       )}
 
-      {/* Bulk organisation modal */}
       {bulkOrgOpen && (
         <BulkOrgModal
           selectedIds={[...selected]}

@@ -1,4 +1,5 @@
-import { serverFetchList, serverFetch, type ProductListItem } from '@/lib/api';
+import { serverFetchList, serverFetch, type ProductListItem, type ProductDetail, type PublicSettings } from '@/lib/api';
+import { parseMotionSettings, type MotionSettings } from '@/lib/motion';
 import HomepageBanner, { type BannerPayload } from './components/HomepageBanner';
 import HomepageProductSection, { type ProductSectionPayload, sectionFilterQuery } from './components/HomepageProductSection';
 
@@ -71,6 +72,21 @@ export default async function HomePage() {
     );
   }
 
+  // Spotlight sections show their first product in full, photos in motion.
+  const spotlights: Record<string, { product: ProductDetail; motion: MotionSettings } | null> = {};
+  const spotlightBlocks = productSectionBlocks.filter(
+    (b) => (b.payload as ProductSectionPayload).layout === 'spotlight' && productsByBlockId[b.id]?.length);
+  if (spotlightBlocks.length > 0) {
+    const settings = await serverFetch<PublicSettings>('/api/settings/public', { revalidate: 300 })
+      .catch(() => ({} as PublicSettings));
+    const motion = parseMotionSettings(settings as Record<string, unknown>);
+    await Promise.all(spotlightBlocks.map(async (b) => {
+      const slug = productsByBlockId[b.id][0].slug;
+      const product = await serverFetch<ProductDetail>(`/api/products/${slug}`, { revalidate: 300 }).catch(() => null);
+      spotlights[b.id] = product ? { product, motion } : null;
+    }));
+  }
+
   // Fallback: if no blocks configured, show static hero + new arrivals
   if (activeBlocks.length === 0) {
     const { data: products } = await serverFetchList<ProductListItem>(
@@ -118,6 +134,7 @@ export default async function HomePage() {
               key={block.id}
               payload={p}
               products={productsByBlockId[block.id] ?? []}
+              spotlight={spotlights[block.id]}
             />
           );
         }

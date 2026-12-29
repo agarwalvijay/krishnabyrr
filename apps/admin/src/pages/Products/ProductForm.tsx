@@ -170,6 +170,37 @@ interface PendingUpload {
 
 const PROCESS_GEMINI_LS_KEY = 'kb-admin:product-image-process-gemini';
 
+/** A photo's description for screen readers and search engines; saved when
+ *  the field is left. */
+function AltTextInput({ productId, image }: { productId: string; image: { id: string; alt_text?: string | null } }) {
+  const [value, setValue] = useState(image.alt_text ?? '');
+  const [saved, setSaved] = useState(image.alt_text ?? '');
+  const save = async () => {
+    const v = value.trim();
+    if (v === saved) return;
+    try {
+      await api.patch(`/admin/products/${productId}/images/${image.id}`, { alt_text: v });
+      setSaved(v);
+      toast.success('Photo description saved');
+    } catch {
+      toast.error('Could not save the photo description');
+    }
+  };
+  return (
+    <input
+      type="text"
+      value={value}
+      maxLength={255}
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={save}
+      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); (e.target as HTMLInputElement).blur(); } }}
+      placeholder="Describe the photo…"
+      title="Read out by screen readers and used by search engines, e.g. 'Navy silk suit with gold buti, folded'"
+      className="w-full !px-1.5 !py-1 !text-[11px] border border-gray-200 rounded"
+    />
+  );
+}
+
 function ImageGrid({
   productId,
   ensureProductId,
@@ -541,8 +572,8 @@ function ImageGrid({
             </div>
           ))}
           {[...images].sort((a, b) => a.display_order - b.display_order).map((img) => (
+            <div key={img.id} className="space-y-1">
             <div
-              key={img.id}
               draggable
               onDragStart={() => handleDragStart(img.id)}
               onDragOver={(e) => e.preventDefault()}
@@ -590,6 +621,8 @@ function ImageGrid({
               >
                 ✕
               </button>
+            </div>
+            {productId && <AltTextInput productId={productId} image={img} />}
             </div>
           ))}
         </div>
@@ -746,12 +779,23 @@ export default function ProductForm() {
     return productId!;
   }, [effectiveProductId, selCategories, selTags, selCollections, selBadges, slugAuto]);
 
+  // "Save & add another": after saving, open an empty form for the next one.
+  const addAnotherRef = useRef(false);
+
   const saveMutation = useMutation({
     mutationFn: saveProductCore,
     onSuccess: (productId) => {
-      toast.success('Product saved!');
       queryClient.invalidateQueries({ queryKey: ['admin-products'] });
       queryClient.invalidateQueries({ queryKey: ['admin-product', productId] });
+      if (addAnotherRef.current) {
+        addAnotherRef.current = false;
+        toast.success('Saved. Now the next product.');
+        // A full reload of the empty form: it starts clean, with no state
+        // from the product just saved.
+        window.location.assign('/products/new');
+        return;
+      }
+      toast.success('Product saved!');
       // If we got here via the very first manual save of a brand-new product
       // (no URL id, no local id yet), promote the URL so refresh works.
       if (!id && !localProductId) navigate(`/products/${productId}/edit`);
@@ -793,6 +837,30 @@ export default function ProductForm() {
       throw err;
     }
   }, [effectiveProductId, trigger, getValues, setValue, saveProductCore, queryClient]);
+
+  // Leaving with unsaved changes asks first: closing or reloading the tab,
+  // and links such as the sidebar's. (The browser's own Back button is not
+  // covered.)
+  const unsaved = isDirty && !saveMutation.isPending;
+  useEffect(() => {
+    if (!unsaved) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    const onClick = (e: MouseEvent) => {
+      const a = (e.target as HTMLElement | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!a || a.target === '_blank' || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+      if (a.origin !== window.location.origin || a.pathname === window.location.pathname) return;
+      if (!window.confirm('Leave without saving your changes?')) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    document.addEventListener('click', onClick, true);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('click', onClick, true);
+    };
+  }, [unsaved]);
 
   const currentStatus = watch('status');
   const shortDesc     = watch('short_desc') ?? '';
@@ -1310,9 +1378,21 @@ export default function ProductForm() {
                   Next: {STEPS[activeTab + 1]} →
                 </button>
               )}
+              {!id && (
+                <button
+                  type="submit"
+                  disabled={saveMutation.isPending}
+                  onClick={() => { addAnotherRef.current = true; }}
+                  className="btn-secondary"
+                  title="Save this product and start the next one"
+                >
+                  Save &amp; add another
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={saveMutation.isPending}
+                onClick={() => { addAnotherRef.current = false; }}
                 className="btn-primary"
               >
                 {saveMutation.isPending ? (

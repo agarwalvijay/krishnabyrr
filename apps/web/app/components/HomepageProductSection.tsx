@@ -1,8 +1,11 @@
 import Image from 'next/image';
 import Link from 'next/link';
-import { imageUrl, type ProductListItem } from '@/lib/api';
+import { imageUrl, type ProductListItem, type ProductDetail } from '@/lib/api';
+import type { MotionSettings } from '@/lib/motion';
 import ProductCard from '@/components/ui/ProductCard';
 import AsymmetricProductGrid from './AsymmetricProductGrid';
+import ProductRow from './ProductRow';
+import ProductSpotlight from './ProductSpotlight';
 
 /** Within one kind any may match; across kinds all must (like the shop filters). */
 export interface SectionFilter {
@@ -42,7 +45,9 @@ export interface ProductSectionPayload {
   view_all_url?: string;
   show_view_all?: boolean;
   limit?: number;
-  layout?: 'grid' | 'asymmetric';
+  /** grid; asymmetric (one large + four); row (scrolls sideways);
+   *  spotlight (the first product, large, with Add to Cart). */
+  layout?: 'grid' | 'asymmetric' | 'row' | 'spotlight';
   /** Optional picture above the products. It carries the heading, the
    *  editorial text and a button to the View All link, so the picture and
    *  the products under it always point to the same place. */
@@ -58,9 +63,11 @@ export interface ProductSectionPayload {
 interface Props {
   payload: ProductSectionPayload;
   products: ProductListItem[];
+  /** For the spotlight layout: its product in full, and the motion settings. */
+  spotlight?: { product: ProductDetail; motion: MotionSettings } | null;
 }
 
-export default function HomepageProductSection({ payload, products }: Props) {
+export default function HomepageProductSection({ payload, products, spotlight }: Props) {
   const { heading, editorial_text, view_all_url, show_view_all, collection_slug, tag_group, tag_value, layout } = payload;
 
   // Derive view-all URL: prefer explicit field, else derive from source
@@ -73,7 +80,11 @@ export default function HomepageProductSection({ payload, products }: Props) {
   // The large-featured layout needs 5 products; with fewer it leaves gaps.
   const useAsymmetric = layout === 'asymmetric' && products.length >= 5;
 
-  const grid = useAsymmetric ? (
+  const grid = layout === 'spotlight' && spotlight ? (
+    <ProductSpotlight product={spotlight.product} motion={spotlight.motion} />
+  ) : layout === 'row' && products.length > 0 ? (
+    <ProductRow products={products} />
+  ) : useAsymmetric ? (
     <AsymmetricProductGrid products={products} />
   ) : products.length === 0 ? (
     <div className="text-center py-20 text-kb-muted">

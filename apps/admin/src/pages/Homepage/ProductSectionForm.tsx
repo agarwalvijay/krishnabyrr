@@ -41,7 +41,7 @@ export interface ProductSectionPayload {
   limit?: number;
   view_all_url?: string;
   show_view_all?: boolean;
-  layout?: 'grid' | 'asymmetric';
+  layout?: 'grid' | 'asymmetric' | 'row' | 'spotlight';
   /** Optional picture shown above the products, with the heading, the
    *  editorial text and a button to the View All link: one unit, so the
    *  picture's link always matches the products under it. */
@@ -58,6 +58,8 @@ interface Category extends Named { parent_id?: string | null }
 interface TagGroup { label: string; is_filter: boolean; tags: Array<{ id: string; value: string; group_name: string }> }
 interface Badge { id: string; name: string; hex_color?: string; text_color?: string }
 interface PickedProduct { id: string; name: string }
+
+type Layout = 'grid' | 'asymmetric' | 'row' | 'spotlight';
 
 interface FormValues { heading: string; editorial_text: string; view_all_url: string; cta_label: string }
 
@@ -177,7 +179,7 @@ export default function ProductSectionForm({
   const [search, setSearch]   = useState('');
   const [limit, setLimit]     = useState<number>(defaultValues.limit ?? 8);
   const [showViewAll, setShowViewAll] = useState<boolean>(defaultValues.show_view_all ?? true);
-  const [layout, setLayout]   = useState<'grid' | 'asymmetric'>(defaultValues.layout ?? 'grid');
+  const [layout, setLayout]   = useState<Layout>(defaultValues.layout ?? 'grid');
 
   // Names for hand-picked products saved earlier.
   useEffect(() => {
@@ -292,7 +294,7 @@ export default function ProductSectionForm({
       product_ids:    sourceType === 'picked' ? picked.map((p) => p.id) : undefined,
       source_label:   sourceLabel(),
       editorial_text: values.editorial_text || undefined,
-      limit:          layout === 'asymmetric' ? 5 : limit,
+      limit:          layout === 'asymmetric' ? 5 : layout === 'spotlight' ? 1 : limit,
       view_all_url:   showViewAll ? (values.view_all_url || undefined) : undefined,
       show_view_all:  showViewAll,
       layout,
@@ -473,13 +475,19 @@ export default function ProductSectionForm({
         <label className="block text-xs text-kb-muted mb-2">Layout</label>
         <div className="grid grid-cols-2 gap-2">
           {([
-            { value: 'grid',       label: 'Grid',       desc: '2–4 col product grid' },
-            { value: 'asymmetric', label: 'Asymmetric', desc: 'Hero + sidebar + 3 items' },
+            { value: 'grid',       label: 'Grid',          desc: 'Rows of cards, 2–4 across' },
+            { value: 'row',        label: 'Scrolling row', desc: 'One row that scrolls sideways' },
+            { value: 'asymmetric', label: 'Asymmetric',    desc: 'One large + four smaller' },
+            { value: 'spotlight',  label: 'Spotlight',     desc: 'One product, large, with Add to Cart' },
           ] as const).map((opt) => (
             <button
               key={opt.value}
               type="button"
-              onClick={() => { setLayout(opt.value); if (opt.value === 'asymmetric') setLimit(5); }}
+              onClick={() => {
+                setLayout(opt.value);
+                if (opt.value === 'asymmetric') setLimit(5);
+                if ((opt.value === 'grid' || opt.value === 'row') && ![4, 8, 12].includes(limit)) setLimit(8);
+              }}
               className={[
                 'py-3 px-3 rounded-lg border text-left transition-colors',
                 layout === opt.value ? 'border-kb-teal bg-teal-50 text-kb-teal' : 'border-gray-200 text-kb-muted hover:border-gray-300',
@@ -491,9 +499,15 @@ export default function ProductSectionForm({
           ))}
         </div>
         {layout === 'asymmetric' && <p className="text-xs text-kb-muted mt-1.5">Shows 5 products. With fewer than 5, it shows the grid instead.</p>}
+        {layout === 'spotlight' && (
+          <p className="text-xs text-kb-muted mt-1.5">
+            Shows the first product{sourceType === 'picked' ? ' you picked' : ' that matches'}, with its photos in motion
+            (if motion is on in Settings), its description and Add to Cart.
+          </p>
+        )}
       </div>
 
-      {layout === 'grid' && (
+      {(layout === 'grid' || layout === 'row') && (
         <div>
           <label className="block text-xs text-kb-muted mb-2">Max Products</label>
           <div className="flex gap-4">
