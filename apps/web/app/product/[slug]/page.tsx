@@ -9,7 +9,7 @@ import { parseMotionSettings } from '@/lib/motion';
 import ProductActions from './ProductActions';
 import PincodeChecker from './PincodeChecker';
 import RecentlyViewed from './RecentlyViewed';
-import { getFabricGuideByValue, getFabricGuideBySlug } from '@/lib/fabric-guides';
+import { getFabricGuides, makeFabricGuideLookup, type FabricGuide } from '@/lib/fabric-guides';
 import { ProductJsonLd, BreadcrumbJsonLd } from '@/components/seo/JsonLd';
 
 export const revalidate = 3600;
@@ -47,11 +47,13 @@ export default async function ProductDetailPage({ params }: { params: Params }) 
   // NEXT_NOT_FOUND signal is thrown at the top level, not inside a .catch()
   // callback — avoids the unhandledRejection / null.digest crash during ISR.
   let product: ProductDetail;
-  const [productResult, settings] = await Promise.all([
+  // Guides: an empty list if the API fails, so the page shows without them.
+  const [productResult, settings, guides] = await Promise.all([
     serverFetch<ProductDetail>(`/api/products/${params.slug}`, { revalidate: 3600 })
       .then((p) => ({ ok: true as const, data: p }))
       .catch(() => ({ ok: false as const })),
     serverFetch<PublicSettings>('/api/settings/public', { revalidate: 3600 }).catch(() => ({} as PublicSettings)),
+    getFabricGuides(),
   ]);
 
   if (!productResult.ok) notFound();
@@ -76,15 +78,16 @@ export default async function ProductDetailPage({ params }: { params: Params }) 
   // category the product is in, plus any legacy fabric tags, and dedupe to
   // a unique list of matching FabricGuide entries.
   const productCategories = product.categories ?? [];
+  const findGuide = makeFabricGuideLookup(guides);
   const fabricGuides = (() => {
     const seen = new Set<string>();
-    const out: ReturnType<typeof getFabricGuideBySlug>[] = [];
+    const out: (FabricGuide | null)[] = [];
     for (const cat of productCategories) {
-      const g = getFabricGuideBySlug(cat.slug) ?? getFabricGuideByValue(cat.name);
+      const g = findGuide(cat.slug) ?? findGuide(cat.name);
       if (g && !seen.has(g.slug)) { seen.add(g.slug); out.push(g); }
     }
     for (const tag of legacyFabricTags) {
-      const g = getFabricGuideByValue(tag.value);
+      const g = findGuide(tag.value);
       if (g && !seen.has(g.slug)) { seen.add(g.slug); out.push(g); }
     }
     return out.filter((g): g is NonNullable<typeof g> => g != null);

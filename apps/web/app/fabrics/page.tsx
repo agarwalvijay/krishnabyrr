@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { listFabricGuides } from '@/lib/fabric-guides';
+import { getFabricGuides } from '@/lib/fabric-guides';
 
 export const dynamic = 'force-dynamic';
 
@@ -10,8 +10,8 @@ export const metadata: Metadata = {
     'Explore the fabrics behind every Krishna\'s Bliss saree — origin, feel, drape, and care, written plainly so you can choose what fits the occasion.',
 };
 
-export default function FabricsIndexPage() {
-  const guides = listFabricGuides();
+export default async function FabricsIndexPage() {
+  const guides = await getFabricGuides();
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10">

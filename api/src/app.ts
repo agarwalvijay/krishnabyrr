@@ -12,6 +12,7 @@ import productsRouter, {
 } from './routes/products';
 import settingsRouter from './routes/settings';
 import homepageRouter from './routes/homepage';
+import fabricGuidesRouter from './routes/fabric-guides';
 import adminRouter from './routes/admin/index';
 import cartRouter from './routes/cart';
 import authRouter from './routes/auth';
@@ -54,6 +55,7 @@ app.use('/api/badges', badgesRouter);
 app.use('/api/search', searchRouter);
 app.use('/api/settings', settingsRouter);
 app.use('/api/homepage', homepageRouter);
+app.use('/api/fabric-guides', fabricGuidesRouter);
 
 // ── Customer auth routes ──────────────────────────────────────────────────────
 app.use('/api/auth', authRouter);

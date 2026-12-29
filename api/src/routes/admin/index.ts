@@ -10,6 +10,7 @@ import adminOrdersRouter from './orders';
 import adminCouponsRouter from './coupons';
 import adminSettingsRouter from './settings';
 import adminHomepageRouter from './homepage';
+import adminFabricGuidesRouter from './fabric-guides';
 import adminRevalidateRouter from './revalidate';
 import adminCustomersRouter from './customers';
 import adminDashboardRouter from './dashboard';
@@ -30,6 +31,7 @@ router.use('/tag-groups',  requireAuth, requireRole('catalog_manager'), adminTag
 router.use('/collections', requireAuth, requireRole('catalog_manager'), adminCollectionsRouter);
 router.use('/badges',      requireAuth, requireRole('catalog_manager'), adminBadgesRouter);
 router.use('/homepage',    requireAuth, requireRole('catalog_manager'), adminHomepageRouter);
+router.use('/fabric-guides', requireAuth, requireRole('catalog_manager'), adminFabricGuidesRouter);
 // Camera colour calibration — belongs with the catalog since it governs how
 // product photos are processed on upload.
 router.use('/photo-calibration', requireAuth, requireRole('catalog_manager'), adminPhotoCalibrationRouter);

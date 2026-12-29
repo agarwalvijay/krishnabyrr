@@ -1,6 +1,7 @@
 import { serverFetch, type BadgeItem } from '@/lib/api';
 import HeaderClient, { type HeaderNavData } from './HeaderClient';
 import { liveCategories, liveTagGroups, liveItems } from '@/lib/live-filters';
+import { getFabricGuides, fabricGuideKeys } from '@/lib/fabric-guides';
 
 interface CollectionRow {
   id: string;
@@ -38,11 +39,12 @@ interface TagGroupData {
 }
 
 export default async function Header() {
-  const [collections, tagGroups, categories, badgesRaw] = await Promise.all([
+  const [collections, tagGroups, categories, badgesRaw, guides] = await Promise.all([
     serverFetch<CollectionRow[]>('/api/collections', { revalidate: 300 }).catch(() => []),
     serverFetch<Record<string, TagGroupData>>('/api/tags', { revalidate: 300 }).catch(() => ({})),
     serverFetch<CategoryRow[]>('/api/categories', { revalidate: 300 }).catch(() => []),
     serverFetch<BadgeItem[]>('/api/badges', { revalidate: 300 }).catch(() => []),
+    getFabricGuides(),
   ]);
 
   // is_nav defaults to true server-side, so absent/undefined is treated as opt-in.
@@ -58,6 +60,7 @@ export default async function Header() {
     navBadges:   liveItems((Array.isArray(badgesRaw) ? badgesRaw : []).filter(
       (b) => (b as BadgeItem & { is_nav: boolean }).is_nav
     )) as (BadgeItem & { is_nav: boolean })[],
+    fabricGuideKeys: fabricGuideKeys(guides),
   };
 
   return <HeaderClient {...navData} />;

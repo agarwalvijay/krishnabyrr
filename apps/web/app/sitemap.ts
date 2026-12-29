@@ -1,6 +1,6 @@
 import type { MetadataRoute } from 'next';
 import { serverFetch, serverFetchList, type ProductListItem, type CategoryItem } from '@/lib/api';
-import { listFabricGuides } from '@/lib/fabric-guides';
+import { getFabricGuides } from '@/lib/fabric-guides';
 
 const SITE = 'https://krishnasbliss.com';
 
@@ -37,8 +37,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     })),
   ];
 
-  // ── Fabric guides (static data, no API) ──────────────────────────────────
-  const fabricUrls: MetadataRoute.Sitemap = listFabricGuides().map((f) => ({
+  // ── Fabric guides ────────────────────────────────────────────────────────
+  const fabricUrls: MetadataRoute.Sitemap = (await getFabricGuides()).map((f) => ({
     url:             `${SITE}/fabrics/${f.slug}`,
     lastModified:    now,
     changeFrequency: 'monthly' as const,

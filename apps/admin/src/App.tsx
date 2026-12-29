@@ -15,6 +15,8 @@ import HomepagePage from './pages/Homepage';
 import CustomersPage from './pages/Customers';
 import DashboardPage from './pages/Dashboard';
 import BadgesPage from './pages/Badges';
+import FabricGuidesPage from './pages/FabricGuides';
+import GuideForm from './pages/FabricGuides/GuideForm';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, isLoading } = useAuth();
@@ -65,6 +67,9 @@ export default function App() {
       <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
       <Route path="/homepage" element={<ProtectedRoute><HomepagePage /></ProtectedRoute>} />
       <Route path="/badges" element={<ProtectedRoute><BadgesPage /></ProtectedRoute>} />
+      <Route path="/fabric-guides" element={<ProtectedRoute><FabricGuidesPage /></ProtectedRoute>} />
+      <Route path="/fabric-guides/new" element={<ProtectedRoute><GuideForm /></ProtectedRoute>} />
+      <Route path="/fabric-guides/:id/edit" element={<ProtectedRoute><GuideForm /></ProtectedRoute>} />
       <Route path="*" element={<Navigate to="/products" replace />} />
     </Routes>
   );

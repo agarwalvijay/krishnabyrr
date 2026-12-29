@@ -7,7 +7,7 @@ import { useRouter, usePathname } from 'next/navigation';
 import { useCart } from '@/components/cart/CartContext';
 import CartDrawer from '@/components/cart/CartDrawer';
 import { useCustomerAuth } from '@/contexts/AuthContext';
-import { getFabricGuideByValue } from '@/lib/fabric-guides';
+import { normalizeFabricKey } from '@/lib/fabric-guides';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -44,6 +44,8 @@ export interface HeaderNavData {
   tagGroups: Record<string, TagGroupData>;
   categories: CategoryItem[];
   navBadges: NavBadge[];
+  /** Category name or slug, as normalizeFabricKey gives it → fabric guide slug. */
+  fabricGuideKeys: Record<string, string>;
 }
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -513,7 +515,7 @@ function AccountMenu() {
 
 // ── Main Header ───────────────────────────────────────────────────────────────
 
-export default function HeaderClient({ collections, tagGroups, categories, navBadges }: HeaderNavData) {
+export default function HeaderClient({ collections, tagGroups, categories, navBadges, fabricGuideKeys }: HeaderNavData) {
   const [openMenu, setOpenMenu]         = useState<string | null>(null);
   const [mobileOpen, setMobileOpen]     = useState(false);
   const [mobileExpanded, setMobileExpanded] = useState<string | null>(null);
@@ -580,8 +582,8 @@ export default function HeaderClient({ collections, tagGroups, categories, navBa
   // Lift a category slug into a fabric-guide infoHref if one exists, so the
   // 'i' icon can deep-link to /fabrics/<slug> next to Banarasi, Chanderi, etc.
   const fabricInfoHref = (slug: string): string | undefined => {
-    const g = getFabricGuideByValue(slug);
-    return g ? `/fabrics/${g.slug}` : undefined;
+    const guide = fabricGuideKeys[normalizeFabricKey(slug)];
+    return guide ? `/fabrics/${guide}` : undefined;
   };
 
   const departmentFlyouts: DeptFlyout[] = categories.map((dept) => {
@@ -732,9 +734,7 @@ export default function HeaderClient({ collections, tagGroups, categories, navBa
                   label: t.value,
                   href:  `/shop?${key}=${encodeURIComponent(t.value)}`,
                   color: t.hex_color,
-                  infoHref: key === 'fabric' && getFabricGuideByValue(t.value)
-                    ? `/fabrics/${getFabricGuideByValue(t.value)!.slug}`
-                    : undefined,
+                  infoHref: key === 'fabric' ? fabricInfoHref(t.value) : undefined,
                 }));
               const browseHref = key === 'fabric' ? '/fabrics' : `/shop`;
               const browseLabel = key === 'fabric' ? 'Explore fabric guides' : `Browse all ${group.label.toLowerCase()}`;
@@ -907,9 +907,7 @@ export default function HeaderClient({ collections, tagGroups, categories, navBa
                     label: t.value,
                     href:  `/shop?${key}=${encodeURIComponent(t.value)}`,
                     color: t.hex_color,
-                    infoHref: key === 'fabric' && getFabricGuideByValue(t.value)
-                      ? `/fabrics/${getFabricGuideByValue(t.value)!.slug}`
-                      : undefined,
+                    infoHref: key === 'fabric' ? fabricInfoHref(t.value) : undefined,
                   }))}
                   browseHref={key === 'fabric' ? '/fabrics' : '/shop'}
                   browseLabel={key === 'fabric' ? 'Explore fabric guides' : `Browse all ${group.label.toLowerCase()}`}

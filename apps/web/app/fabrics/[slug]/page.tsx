@@ -2,7 +2,11 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { getFabricGuideBySlug } from '@/lib/fabric-guides';
+import { getFabricGuides, makeFabricGuideLookup } from '@/lib/fabric-guides';
+
+async function findGuide(slug: string) {
+  return makeFabricGuideLookup(await getFabricGuides())(slug);
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -11,7 +15,7 @@ interface Params {
 }
 
 export async function generateMetadata({ params }: { params: Params }): Promise<Metadata> {
-  const guide = getFabricGuideBySlug(params.slug);
+  const guide = await findGuide(params.slug);
   if (!guide) {
     return { title: 'Know Your Fabric' };
   }
@@ -22,8 +26,8 @@ export async function generateMetadata({ params }: { params: Params }): Promise<
   };
 }
 
-export default function FabricGuidePage({ params }: { params: Params }) {
-  const guide = getFabricGuideBySlug(params.slug);
+export default async function FabricGuidePage({ params }: { params: Params }) {
+  const guide = await findGuide(params.slug);
   if (!guide) notFound();
 
   return (
