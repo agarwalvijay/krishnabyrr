@@ -326,9 +326,17 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 sticky top-0 bg-white">
           <div>
-            <h2 className="font-semibold text-kb-charcoal text-base">
-              {isLoading ? 'Loading…' : order?.order_number}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-semibold text-kb-charcoal text-base">
+                {isLoading ? 'Loading…' : order?.order_number}
+              </h2>
+              {order && (
+                <>
+                  <Badge label={order.payment_status} colorClass={PAYMENT_COLORS[order.payment_status] ?? 'bg-gray-50 text-gray-600'} />
+                  <Badge label={order.fulfillment_status} colorClass={FULFIL_COLORS[order.fulfillment_status] ?? 'bg-gray-50 text-gray-600'} />
+                </>
+              )}
+            </div>
             {order && (
               <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                 <p className="text-xs text-kb-muted">
@@ -413,124 +421,81 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
               )}
             </section>
 
-            {/* Payment IDs — for cross-referencing the gateway dashboard */}
-            {(order.razorpay_payment_id || order.razorpay_order_id || order.phonepe_transaction_id || order.phonepe_payment_id) && (
-              <section>
-                <h3 className="text-sm font-semibold text-kb-charcoal mb-2">Payment IDs</h3>
-                <div className="space-y-1.5 text-xs">
-                  {order.razorpay_order_id && (
-                    <IdRow
-                      label="Razorpay order"
-                      value={order.razorpay_order_id}
-                      href={`https://dashboard.razorpay.com/app/orders/${order.razorpay_order_id}`}
-                    />
-                  )}
-                  {order.razorpay_payment_id && (
-                    <IdRow
-                      label="Razorpay payment"
-                      value={order.razorpay_payment_id}
-                      href={`https://dashboard.razorpay.com/app/payments/${order.razorpay_payment_id}`}
-                    />
-                  )}
-                  {order.phonepe_transaction_id && (
-                    <IdRow label="PhonePe transaction" value={order.phonepe_transaction_id} />
-                  )}
-                  {order.phonepe_payment_id && (
-                    <IdRow label="PhonePe payment" value={order.phonepe_payment_id} />
-                  )}
-                </div>
-              </section>
-            )}
+            {/* Capture / Void — only for authorized Razorpay payments */}
+            {order.payment_status === 'authorized' && order.razorpay_payment_id && (() => {
+              // Razorpay refunds an uncaptured payment 3 days after it was made
+              // (the manual capture timeout under Capture and refund settings).
+              // Counted from the order, made just before the payment, so it errs
+              // early; the authorized time can be much later (the reconciler).
+              const madeAt     = new Date(order.created_at);
+              const expiresAt  = new Date(madeAt.getTime() + 3 * 24 * 60 * 60 * 1000);
+              const hoursLeft  = expiresAt ? Math.max(0, Math.round((expiresAt.getTime() - Date.now()) / 3_600_000)) : null;
+              const expireSoon = hoursLeft !== null && hoursLeft < 24;
+              const authTotal  = parseFloat(order.total);
+              const capAmt     = captureAmount.trim() ? parseFloat(captureAmount) : null;
+              const isPartial  = capAmt !== null && capAmt < authTotal - 0.01;
 
-            {/* Status controls */}
-            <section>
-              <h3 className="text-sm font-semibold text-kb-charcoal mb-3">Update Status</h3>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs text-kb-muted mb-1">Payment</label>
-                  {razorpayManaged ? (
-                    <>
-                      <p className="w-full border border-gray-100 bg-gray-50 rounded-md px-3 py-2 text-sm text-kb-charcoal capitalize">
-                        {order.payment_status.replace(/_/g, ' ')}
-                      </p>
-                      <p className="text-[11px] text-kb-muted mt-1 leading-snug">
-                        Set by Razorpay. Use Capture, Void or Refund below.
-                      </p>
-                    </>
-                  ) : (
-                    <select
-                      value={paymentStatus}
-                      onChange={(e) => setPaymentStatus(e.target.value)}
-                      className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
-                    >
-                      {[...new Set([order.payment_status, 'pending_confirmation', 'paid', 'failed', 'refunded'])].map((s) => (
-                        <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs text-kb-muted mb-1">Fulfillment</label>
-                  {order.fulfillment_status === 'cancelled' ? (
-                    <p className="w-full border border-gray-100 bg-gray-50 rounded-md px-3 py-2 text-sm text-kb-charcoal">Cancelled</p>
-                  ) : (
-                    <>
-                      <select
-                        value={fulfillmentStatus}
-                        onChange={(e) => setFulfillmentStatus(e.target.value)}
-                        className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
-                      >
-                        {/* Cancelling is the Cancel Order button: it also refunds and restores stock. */}
-                        {['unfulfilled', 'partially_fulfilled', 'fulfilled'].map((s) => (
-                          <option key={s} value={s}
-                            disabled={s !== 'unfulfilled' && s !== order.fulfillment_status && (razorpayManaged ? order.payment_status : paymentStatus) !== 'paid'}>
-                            {s.replace(/_/g, ' ')}
-                          </option>
-                        ))}
-                      </select>
-                      {order.fulfillment_status === 'unfulfilled' && (razorpayManaged ? order.payment_status : paymentStatus) !== 'paid' && (
-                        <p className="text-[11px] text-kb-muted mt-1 leading-snug">
-                          {order.payment_status === 'authorized' ? 'Capture the payment before shipping.' : 'Mark it paid before shipping.'}
-                        </p>
+              return (
+                <section className="border border-blue-200 rounded-xl p-4 bg-blue-50/40 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-kb-charcoal">Payment Authorized</h3>
+                    <p className="text-xs text-kb-muted mt-0.5">
+                      {fmt(order.total)} is held on the customer's card but not yet captured.
+                      {expiresAt && (
+                        <span className={expireSoon ? ' text-red-600 font-medium' : ''}>
+                          {' '}Expires {expiresAt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                          {hoursLeft !== null && ` (${hoursLeft}h left)`}.
+                        </span>
                       )}
-                    </>
-                  )}
-                </div>
-              </div>
-            </section>
-
-            {/* Tracking */}
-            <section>
-              <h3 className="text-sm font-semibold text-kb-charcoal mb-3">Tracking</h3>
-              <div className="space-y-2">
-                {[
-                  { label: 'Courier', value: courierName, setter: setCourierName, placeholder: 'e.g. Shiprocket' },
-                  { label: 'Tracking Number', value: trackingNumber, setter: setTrackingNumber, placeholder: '' },
-                  { label: 'Tracking URL', value: trackingUrl, setter: setTrackingUrl, placeholder: 'https://' },
-                ].map(({ label, value, setter, placeholder }) => (
-                  <div key={label}>
-                    <label className="block text-xs text-kb-muted mb-1">{label}</label>
-                    <input
-                      value={value}
-                      onChange={(e) => setter(e.target.value)}
-                      placeholder={placeholder}
-                      className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
-                    />
+                    </p>
                   </div>
-                ))}
-              </div>
-            </section>
 
-            {/* Admin notes */}
-            <section>
-              <label className="block text-sm font-semibold text-kb-charcoal mb-2">Admin Notes</label>
-              <textarea
-                value={adminNotes}
-                onChange={(e) => setAdminNotes(e.target.value)}
-                rows={3}
-                className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none resize-none"
-              />
-            </section>
+                  {/* Partial capture input */}
+                  <div>
+                    <label className="block text-xs text-kb-muted mb-1">
+                      Capture amount (₹) — leave blank to capture full {fmt(order.total)}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={authTotal}
+                      step={0.01}
+                      value={captureAmount}
+                      onChange={(e) => setCaptureAmount(e.target.value)}
+                      placeholder={authTotal.toFixed(2)}
+                      className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-blue-300 focus:border-blue-400 outline-none"
+                    />
+                    {isPartial && (
+                      <p className="text-xs text-blue-700 mt-1">
+                        Capturing {fmt(capAmt!)} — Razorpay will auto-release the remaining {fmt(authTotal - capAmt!)} back to the customer.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => captureMutation.mutate(capAmt)}
+                      disabled={captureMutation.isPending || voidMutation.isPending}
+                      className="flex-1 px-4 py-2 rounded-md bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
+                    >
+                      {captureMutation.isPending
+                        ? 'Capturing…'
+                        : isPartial ? `Capture ${fmt(capAmt!)}` : 'Capture Full Amount'}
+                    </button>
+                    <button
+                      onClick={() => voidMutation.mutate()}
+                      disabled={captureMutation.isPending || voidMutation.isPending}
+                      className="px-4 py-2 rounded-md border border-gray-300 text-sm text-kb-muted hover:bg-gray-50 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {voidMutation.isPending ? 'Voiding…' : 'Void & Cancel'}
+                    </button>
+                  </div>
+                  <p className="text-xs text-kb-muted">
+                    Void cancels the order and restores inventory. The hold releases automatically within 3 days — no refund issued.
+                  </p>
+                </section>
+              );
+            })()}
 
             {/* Refund history — show even when fully refunded */}
             {(order.refunds?.length > 0 || (order.payment_status === 'paid' && order.razorpay_payment_id)) && (() => {
@@ -610,81 +575,95 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
               );
             })()}
 
-            {/* Capture / Void — only for authorized Razorpay payments */}
-            {order.payment_status === 'authorized' && order.razorpay_payment_id && (() => {
-              // Razorpay refunds an uncaptured payment 3 days after it was made
-              // (the manual capture timeout under Capture and refund settings).
-              // Counted from the order, made just before the payment, so it errs
-              // early; the authorized time can be much later (the reconciler).
-              const madeAt     = new Date(order.created_at);
-              const expiresAt  = new Date(madeAt.getTime() + 3 * 24 * 60 * 60 * 1000);
-              const hoursLeft  = expiresAt ? Math.max(0, Math.round((expiresAt.getTime() - Date.now()) / 3_600_000)) : null;
-              const expireSoon = hoursLeft !== null && hoursLeft < 24;
-              const authTotal  = parseFloat(order.total);
-              const capAmt     = captureAmount.trim() ? parseFloat(captureAmount) : null;
-              const isPartial  = capAmt !== null && capAmt < authTotal - 0.01;
-
-              return (
-                <section className="border border-blue-200 rounded-xl p-4 bg-blue-50/40 space-y-3">
-                  <div>
-                    <h3 className="text-sm font-semibold text-kb-charcoal">Payment Authorized</h3>
-                    <p className="text-xs text-kb-muted mt-0.5">
-                      {fmt(order.total)} is held on the customer's card but not yet captured.
-                      {expiresAt && (
-                        <span className={expireSoon ? ' text-red-600 font-medium' : ''}>
-                          {' '}Expires {expiresAt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
-                          {hoursLeft !== null && ` (${hoursLeft}h left)`}.
-                        </span>
-                      )}
-                    </p>
-                  </div>
-
-                  {/* Partial capture input */}
-                  <div>
-                    <label className="block text-xs text-kb-muted mb-1">
-                      Capture amount (₹) — leave blank to capture full {fmt(order.total)}
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={authTotal}
-                      step={0.01}
-                      value={captureAmount}
-                      onChange={(e) => setCaptureAmount(e.target.value)}
-                      placeholder={authTotal.toFixed(2)}
-                      className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-blue-300 focus:border-blue-400 outline-none"
-                    />
-                    {isPartial && (
-                      <p className="text-xs text-blue-700 mt-1">
-                        Capturing {fmt(capAmt!)} — Razorpay will auto-release the remaining {fmt(authTotal - capAmt!)} back to the customer.
+            {/* Status controls */}
+            <section>
+              <h3 className="text-sm font-semibold text-kb-charcoal mb-3">Update Status</h3>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-kb-muted mb-1">Payment</label>
+                  {razorpayManaged ? (
+                    <>
+                      <p className="w-full border border-gray-100 bg-gray-50 rounded-md px-3 py-2 text-sm text-kb-charcoal capitalize">
+                        {order.payment_status.replace(/_/g, ' ')}
                       </p>
-                    )}
-                  </div>
+                      <p className="text-[11px] text-kb-muted mt-1 leading-snug">
+                        Set by Razorpay. Use Capture, Void or Refund below.
+                      </p>
+                    </>
+                  ) : (
+                    <select
+                      value={paymentStatus}
+                      onChange={(e) => setPaymentStatus(e.target.value)}
+                      className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
+                    >
+                      {[...new Set([order.payment_status, 'pending_confirmation', 'paid', 'failed', 'refunded'])].map((s) => (
+                        <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs text-kb-muted mb-1">Fulfillment</label>
+                  {order.fulfillment_status === 'cancelled' ? (
+                    <p className="w-full border border-gray-100 bg-gray-50 rounded-md px-3 py-2 text-sm text-kb-charcoal">Cancelled</p>
+                  ) : (
+                    <>
+                      <select
+                        value={fulfillmentStatus}
+                        onChange={(e) => setFulfillmentStatus(e.target.value)}
+                        className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
+                      >
+                        {/* Cancelling is the Cancel Order button: it also refunds and restores stock. */}
+                        {['unfulfilled', 'partially_fulfilled', 'fulfilled'].map((s) => (
+                          <option key={s} value={s}
+                            disabled={s !== 'unfulfilled' && s !== order.fulfillment_status && (razorpayManaged ? order.payment_status : paymentStatus) !== 'paid'}>
+                            {s.replace(/_/g, ' ')}
+                          </option>
+                        ))}
+                      </select>
+                      {order.fulfillment_status === 'unfulfilled' && (razorpayManaged ? order.payment_status : paymentStatus) !== 'paid' && (
+                        <p className="text-[11px] text-kb-muted mt-1 leading-snug">
+                          {order.payment_status === 'authorized' ? 'Capture the payment before shipping.' : 'Mark it paid before shipping.'}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            </section>
 
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => captureMutation.mutate(capAmt)}
-                      disabled={captureMutation.isPending || voidMutation.isPending}
-                      className="flex-1 px-4 py-2 rounded-md bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
-                    >
-                      {captureMutation.isPending
-                        ? 'Capturing…'
-                        : isPartial ? `Capture ${fmt(capAmt!)}` : 'Capture Full Amount'}
-                    </button>
-                    <button
-                      onClick={() => voidMutation.mutate()}
-                      disabled={captureMutation.isPending || voidMutation.isPending}
-                      className="px-4 py-2 rounded-md border border-gray-300 text-sm text-kb-muted hover:bg-gray-50 disabled:opacity-50 whitespace-nowrap"
-                    >
-                      {voidMutation.isPending ? 'Voiding…' : 'Void & Cancel'}
-                    </button>
+            {/* Tracking */}
+            <section>
+              <h3 className="text-sm font-semibold text-kb-charcoal mb-3">Tracking</h3>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { label: 'Courier', value: courierName, setter: setCourierName, placeholder: 'e.g. Delhivery', wide: false },
+                  { label: 'Tracking Number', value: trackingNumber, setter: setTrackingNumber, placeholder: '', wide: false },
+                  { label: 'Tracking URL', value: trackingUrl, setter: setTrackingUrl, placeholder: 'https://', wide: true },
+                ].map(({ label, value, setter, placeholder, wide }) => (
+                  <div key={label} className={wide ? 'col-span-2' : ''}>
+                    <label className="block text-xs text-kb-muted mb-1">{label}</label>
+                    <input
+                      value={value}
+                      onChange={(e) => setter(e.target.value)}
+                      placeholder={placeholder}
+                      className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
+                    />
                   </div>
-                  <p className="text-xs text-kb-muted">
-                    Void cancels the order and restores inventory. The hold releases automatically within 3 days — no refund issued.
-                  </p>
-                </section>
-              );
-            })()}
+                ))}
+              </div>
+            </section>
+
+            {/* Admin notes */}
+            <section>
+              <label className="block text-sm font-semibold text-kb-charcoal mb-2">Admin Notes</label>
+              <textarea
+                value={adminNotes}
+                onChange={(e) => setAdminNotes(e.target.value)}
+                rows={3}
+                className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none resize-none"
+              />
+            </section>
 
             {/* Cancel order — hidden for authorized payments (use Void above instead) */}
             {order.fulfillment_status !== 'cancelled' && order.fulfillment_status !== 'fulfilled' && order.payment_status !== 'authorized' && (
@@ -903,6 +882,34 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
                 )}
               </section>
             )}
+            {/* Payment IDs — for cross-referencing the gateway dashboard */}
+            {(order.razorpay_payment_id || order.razorpay_order_id || order.phonepe_transaction_id || order.phonepe_payment_id) && (
+              <section>
+                <h3 className="text-sm font-semibold text-kb-charcoal mb-2">Payment IDs</h3>
+                <div className="space-y-1.5 text-xs">
+                  {order.razorpay_order_id && (
+                    <IdRow
+                      label="Razorpay order"
+                      value={order.razorpay_order_id}
+                      href={`https://dashboard.razorpay.com/app/orders/${order.razorpay_order_id}`}
+                    />
+                  )}
+                  {order.razorpay_payment_id && (
+                    <IdRow
+                      label="Razorpay payment"
+                      value={order.razorpay_payment_id}
+                      href={`https://dashboard.razorpay.com/app/payments/${order.razorpay_payment_id}`}
+                    />
+                  )}
+                  {order.phonepe_transaction_id && (
+                    <IdRow label="PhonePe transaction" value={order.phonepe_transaction_id} />
+                  )}
+                  {order.phonepe_payment_id && (
+                    <IdRow label="PhonePe payment" value={order.phonepe_payment_id} />
+                  )}
+                </div>
+              </section>
+            )}
           </div>
         )}
 
@@ -921,7 +928,7 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
             </button>
           </div>
           {order && (
-            <div className="flex flex-col gap-2">
+            <div className="grid grid-cols-2 gap-2">
               <button
                 onClick={() => downloadPdf(
                   `/admin/orders/${orderId}/label`,
