@@ -8,7 +8,8 @@
  *   1. The customer pays, but the browser never calls /verify-payment (tab
  *      closed, UPI app switch killed the page, network drop). The order stays
  *      'pending', the owner is never told, and because capture is manual the
- *      authorization silently refunds itself at Razorpay after 5 days.
+ *      authorization silently refunds itself at Razorpay after 3 days (the
+ *      manual capture timeout in the Razorpay Dashboard).
  *   2. The customer abandons the checkout. The order stays 'pending' forever
  *      and the stock it took (often a one-of-a-kind piece) never comes back.
  *

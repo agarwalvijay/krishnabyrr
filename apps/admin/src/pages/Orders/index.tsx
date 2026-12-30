@@ -291,10 +291,14 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
 
   const order = (data as { data: OrderDetail } | undefined)?.data;
 
+  // Razorpay payments move only through Capture, Void and Refund, which also
+  // move the money; the dropdown would change the label without moving any.
+  const razorpayManaged = !!order && (order.payment_method === 'razorpay' || !!order.razorpay_payment_id || !!order.razorpay_order_id);
+
   const handleSave = () => {
     patchMutation.mutate({
       fulfillment_status: fulfillmentStatus,
-      payment_status:     paymentStatus,
+      ...(razorpayManaged || paymentStatus === order?.payment_status ? {} : { payment_status: paymentStatus }),
       courier_name:       courierName || null,
       tracking_number:    trackingNumber || null,
       tracking_url:       trackingUrl || null,
@@ -431,15 +435,26 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs text-kb-muted mb-1">Payment</label>
-                  <select
-                    value={paymentStatus}
-                    onChange={(e) => setPaymentStatus(e.target.value)}
-                    className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
-                  >
-                    {['pending_confirmation', 'paid', 'failed', 'refunded'].map((s) => (
-                      <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>
-                    ))}
-                  </select>
+                  {razorpayManaged ? (
+                    <>
+                      <p className="w-full border border-gray-100 bg-gray-50 rounded-md px-3 py-2 text-sm text-kb-charcoal capitalize">
+                        {order.payment_status.replace(/_/g, ' ')}
+                      </p>
+                      <p className="text-[11px] text-kb-muted mt-1 leading-snug">
+                        Set by Razorpay. Use Capture, Void or Refund below.
+                      </p>
+                    </>
+                  ) : (
+                    <select
+                      value={paymentStatus}
+                      onChange={(e) => setPaymentStatus(e.target.value)}
+                      className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
+                    >
+                      {[...new Set([order.payment_status, 'pending_confirmation', 'paid', 'failed', 'refunded'])].map((s) => (
+                        <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>
+                      ))}
+                    </select>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs text-kb-muted mb-1">Fulfillment</label>
@@ -565,7 +580,9 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
             {/* Capture / Void — only for authorized Razorpay payments */}
             {order.payment_status === 'authorized' && order.razorpay_payment_id && (() => {
               const authAt     = order.razorpay_authorized_at ? new Date(order.razorpay_authorized_at) : null;
-              const expiresAt  = authAt ? new Date(authAt.getTime() + 5 * 24 * 60 * 60 * 1000) : null;
+              // Razorpay refunds an uncaptured payment 3 days after it was made
+              // (the manual capture timeout under Capture and refund settings).
+              const expiresAt  = authAt ? new Date(authAt.getTime() + 3 * 24 * 60 * 60 * 1000) : null;
               const hoursLeft  = expiresAt ? Math.max(0, Math.round((expiresAt.getTime() - Date.now()) / 3_600_000)) : null;
               const expireSoon = hoursLeft !== null && hoursLeft < 24;
               const authTotal  = parseFloat(order.total);
@@ -628,7 +645,7 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
                     </button>
                   </div>
                   <p className="text-xs text-kb-muted">
-                    Void cancels the order and restores inventory. The hold releases automatically within 5 days — no refund issued.
+                    Void cancels the order and restores inventory. The hold releases automatically within 3 days — no refund issued.
                   </p>
                 </section>
               );

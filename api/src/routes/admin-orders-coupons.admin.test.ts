@@ -24,6 +24,13 @@ import app from '../app';
 import { dropAndRecreateSchema, runMigrations } from '../db/migrate';
 import { runSeed } from '../db/seed';
 import { closeRedis } from '../redis';
+import { sendOrderShipped } from '../services/whatsapp';
+
+// The "shipped" WhatsApp is counted, not sent.
+jest.mock('../services/whatsapp', () => ({
+  ...jest.requireActual('../services/whatsapp'),
+  sendOrderShipped: jest.fn(),
+}));
 
 const testPool = new Pool({
   host: process.env.DB_HOST ?? 'localhost',
@@ -171,6 +178,52 @@ describe('PATCH /api/admin/orders/:id', () => {
     expect(res.status).toBe(200);
     expect(res.body.data.fulfillment_status).toBe('fulfilled');
     expect(res.body.data.courier_name).toBe('Test Courier');
+  });
+
+  it('sends "shipped" only when the order first becomes fulfilled', async () => {
+    const { rows: [o] } = await testPool.query(
+      `INSERT INTO orders (
+         customer_id, order_number, line_items, subtotal, discount_amount,
+         shipping_amount, gst_amount, total, payment_status,
+         fulfillment_status, shipping_address, policy_snapshot
+       )
+       VALUES ($1, 'KB-TEST-002', '[]', 100, 0, 0, 5, 105, 'paid',
+               'unfulfilled', '{"name": "Ship Test", "phone": "+919999999999"}', '{}')
+       RETURNING id`,
+      [customerId]
+    );
+    const shipped = sendOrderShipped as jest.Mock;
+    shipped.mockClear();
+    const save = (body: Record<string, unknown>) => request(app)
+      .patch(`/api/admin/orders/${o.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send(body);
+
+    // The message goes out just after the response, so give it a moment.
+    const settle = () => new Promise((r) => setTimeout(r, 300));
+    expect((await save({ fulfillment_status: 'fulfilled', courier_name: 'Delhivery', tracking_number: 'T1' })).status).toBe(200);
+    await settle();
+    expect(shipped).toHaveBeenCalledTimes(1);
+    expect(shipped.mock.calls[0][0]).toMatchObject({ courier: 'Delhivery', tracking: 'T1' });
+
+    // Later saves of a fulfilled order (notes, a tracking fix) send nothing more.
+    const again = await save({ fulfillment_status: 'fulfilled', admin_notes: 'packed in tissue', tracking_number: 'T2' });
+    expect(again.status).toBe(200);
+    expect(again.body.data.tracking_number).toBe('T2');
+    expect(again.body.data.admin_notes).toBe('packed in tissue');
+    await settle();
+    expect(shipped).toHaveBeenCalledTimes(1);
+
+    await testPool.query(`DELETE FROM orders WHERE id = $1`, [o.id]);
+  });
+
+  it('a save without payment_status leaves the payment status alone', async () => {
+    const res = await request(app)
+      .patch(`/api/admin/orders/${orderId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ fulfillment_status: 'fulfilled', admin_notes: 'note' });
+    expect(res.status).toBe(200);
+    expect(res.body.data.payment_status).toBe('paid');
   });
 
   it('rejects invalid payment_status', async () => {

@@ -662,10 +662,15 @@ router.patch('/:id', requireAuth, async (req, res, next) => {
 
     const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
     params.push(id);
+    // RETURNING gives the new row; the subquery reads the status from before
+    // the update, so "shipped" goes out only when the order first becomes
+    // fulfilled, not on every later save (notes, tracking fixes).
     const { rows: [order] } = await pool.query(
-      `UPDATE orders SET ${setClauses.join(', ')}
-       WHERE ${isUUID ? `id = $${i}` : `order_number = $${i}`}
-       RETURNING *`,
+      `UPDATE orders o SET ${setClauses.join(', ')}
+       FROM (SELECT id, fulfillment_status AS prev_fulfillment_status FROM orders
+              WHERE ${isUUID ? `id = $${i}` : `order_number = $${i}`}) before
+       WHERE o.id = before.id
+       RETURNING o.*, before.prev_fulfillment_status`,
       params
     );
 
@@ -675,8 +680,8 @@ router.patch('/:id', requireAuth, async (req, res, next) => {
     }
     res.json({ data: order });
 
-    // Push + WhatsApp when order is marked fulfilled/shipped
-    if (fulfillment_status === 'fulfilled') {
+    // Push + WhatsApp when the order becomes fulfilled/shipped (once)
+    if (fulfillment_status === 'fulfilled' && order.prev_fulfillment_status !== 'fulfilled') {
       const tracking    = order.tracking_number ?? order.courier_name ?? '';
       const courier     = order.courier_name ?? 'courier';
       const trackingTxt = tracking || 'will be shared shortly';
@@ -857,7 +862,7 @@ router.post('/:id/cancel', requireAuth, async (req, res, next) => {
         refundWarning = 'Order cancelled without automatic refund (force_no_refund). Confirm the refund was handled manually.';
       } else if (order.payment_status === 'authorized' && order.razorpay_payment_id) {
         // Authorized but never captured — no refund needed.
-        // The authorization hold will auto-expire at Razorpay within 5 days.
+        // The authorization hold will auto-expire at Razorpay within 3 days.
         refundWarning = null;
       } else if (order.payment_status === 'paid' && order.phonepe_transaction_id && !order.razorpay_payment_id) {
         refundWarning = 'PhonePe refunds must be issued manually from the PhonePe merchant dashboard. Order has been cancelled and inventory restored.';
