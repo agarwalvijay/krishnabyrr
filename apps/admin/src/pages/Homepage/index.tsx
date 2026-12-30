@@ -6,10 +6,18 @@ import AdminLayout from '../../components/Layout/AdminLayout';
 import { api, imageUrl } from '../../lib/api';
 import ProductSectionForm, { type ProductSectionPayload } from './ProductSectionForm';
 import ImageDropzone from './ImageDropzone';
+import { FabricTilesForm, OccasionTilesForm, type FabricTilesPayload, type OccasionTilesPayload } from './TileSectionForms';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-type BlockType = 'banner' | 'product_section';
+type BlockType = 'banner' | 'product_section' | 'fabric_tiles' | 'occasion_tiles';
+
+const BLOCK_TYPE_LABELS: Record<BlockType, string> = {
+  banner: 'Banner',
+  product_section: 'Product Section',
+  fabric_tiles: 'Shop by fabric',
+  occasion_tiles: 'Shop by occasion',
+};
 type CtaType = 'shop_all' | 'category' | 'collection' | 'sale' | 'custom';
 
 type BannerHeight = 'sm' | 'md' | 'lg' | 'xl';
@@ -64,7 +72,7 @@ interface HomepageBlock {
   type: BlockType;
   display_order: number;
   is_active: boolean;
-  payload: BannerPayload | ProductSectionPayload;
+  payload: BannerPayload | ProductSectionPayload | FabricTilesPayload | OccasionTilesPayload;
   source_collection?: CollectionItem | null;
 }
 
@@ -485,6 +493,22 @@ function BlockSlideOver({
     }
   };
 
+  const handleTilesSave = async (payload: FabricTilesPayload | OccasionTilesPayload) => {
+    setIsSaving(true);
+    try {
+      const body = { type: blockType, display_order: block?.display_order ?? 99, payload };
+      if (isNew) await api.post('/admin/homepage/blocks', { ...body, is_active: true });
+      else await api.put(`/admin/homepage/blocks/${existingBlock!.id}`, body);
+      toast.success(isNew ? 'Block created' : 'Block updated');
+      queryClient.invalidateQueries({ queryKey: ['admin-homepage-blocks'] });
+      onClose();
+    } catch {
+      toast.error('Save failed');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const existingPayload = existingBlock?.payload ?? {};
 
   return (
@@ -511,8 +535,8 @@ function BlockSlideOver({
           {isNew && (
             <div>
               <label className="block text-sm font-semibold text-kb-charcoal mb-2">Block Type</label>
-              <div className="flex gap-2">
-                {(['banner', 'product_section'] as const).map((t) => (
+              <div className="grid grid-cols-2 gap-2">
+                {(Object.keys(BLOCK_TYPE_LABELS) as BlockType[]).map((t) => (
                   <button
                     key={t}
                     type="button"
@@ -524,7 +548,7 @@ function BlockSlideOver({
                         : 'border-gray-200 text-kb-muted hover:border-gray-300',
                     ].join(' ')}
                   >
-                    {t === 'banner' ? 'Banner' : 'Product Section'}
+                    {BLOCK_TYPE_LABELS[t]}
                   </button>
                 ))}
               </div>
@@ -545,6 +569,19 @@ function BlockSlideOver({
               isSaving={isSaving}
               collections={collections}
               categories={categories}
+            />
+          ) : blockType === 'fabric_tiles' ? (
+            <FabricTilesForm
+              defaultValues={existingPayload as Partial<FabricTilesPayload>}
+              onSave={handleTilesSave}
+              isSaving={isSaving}
+            />
+          ) : blockType === 'occasion_tiles' ? (
+            <OccasionTilesForm
+              defaultValues={existingPayload as Partial<OccasionTilesPayload>}
+              onSave={handleTilesSave}
+              isSaving={isSaving}
+              tagsData={tags}
             />
           ) : (
             <ProductSectionForm
@@ -613,6 +650,12 @@ function BlockCard({
             <span className="text-xs font-semibold text-white/80 drop-shadow">A</span>
           </div>
         )
+      ) : block.type === 'fabric_tiles' || block.type === 'occasion_tiles' ? (
+        <div className="flex-shrink-0 w-20 h-12 rounded-md bg-amber-50 border border-amber-100 flex items-center justify-center gap-1">
+          {block.type === 'fabric_tiles'
+            ? [0, 1, 2].map((k) => <span key={k} className="w-3.5 h-3.5 rounded-full bg-amber-300/80" />)
+            : [0, 1, 2].map((k) => <span key={k} className="w-3 h-5 rounded-sm bg-amber-300/80" />)}
+        </div>
       ) : (
         <div className="flex-shrink-0 w-20 h-12 rounded-md bg-teal-50 border border-teal-100 flex items-center justify-center">
           <svg className="w-5 h-5 text-kb-teal" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -633,6 +676,18 @@ function BlockCard({
           <p className="text-xs text-kb-muted mt-0.5 truncate">
             {sourceLabel} · {pp.limit ?? 8} items
             {pp.show_view_all && pp.view_all_url ? ` · ${pp.view_all_url}` : ''}
+          </p>
+        )}
+        {block.type === 'fabric_tiles' && (
+          <p className="text-xs text-kb-muted mt-0.5 truncate">
+            Fabric tiles · {(block.payload as FabricTilesPayload).fabrics?.length
+              ? `${(block.payload as FabricTilesPayload).fabrics!.length} fabrics chosen`
+              : 'every fabric with products'}
+          </p>
+        )}
+        {block.type === 'occasion_tiles' && (
+          <p className="text-xs text-kb-muted mt-0.5 truncate">
+            Occasion tiles · {(block.payload as OccasionTilesPayload).tiles?.length ?? 0} tiles
           </p>
         )}
         {block.type === 'banner' && bp.cta_href && (
@@ -732,8 +787,8 @@ export default function HomepagePage() {
       }
     >
       <p className="text-sm text-kb-muted mb-5">
-        Blocks are displayed in order on the homepage. Use ↑↓ to reorder.
-        Changes are cached for 5 minutes on the storefront.
+        Blocks are displayed in order on the homepage. Use ↑↓ to reorder, and Show or Hide to
+        turn a block on or off. Changes show on the storefront within a minute.
       </p>
 
       {isLoading ? (

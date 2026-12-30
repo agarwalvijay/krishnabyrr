@@ -2,6 +2,8 @@ import { serverFetchList, serverFetch, type ProductListItem, type ProductDetail,
 import { parseMotionSettings, type MotionSettings } from '@/lib/motion';
 import HomepageBanner, { type BannerPayload } from './components/HomepageBanner';
 import HomepageProductSection, { type ProductSectionPayload, sectionFilterQuery } from './components/HomepageProductSection';
+import { FabricTiles, OccasionTiles, type FabricTilesPayload, type OccasionTilesPayload, type Tile } from './components/HomepageTiles';
+import { resolveFabricTiles, resolveOccasionTiles } from '@/lib/homepage-tiles';
 
 // Cache homepage for 5 minutes (matches Redis TTL on API side)
 // ISR: render once, cache for 5 minutes. Redis caches the underlying API
@@ -17,10 +19,10 @@ export const metadata = {
 
 interface HomepageBlock {
   id: string;
-  type: 'banner' | 'product_section';
+  type: 'banner' | 'product_section' | 'fabric_tiles' | 'occasion_tiles';
   display_order: number;
   is_active: boolean;
-  payload: BannerPayload | ProductSectionPayload;
+  payload: BannerPayload | ProductSectionPayload | FabricTilesPayload | OccasionTilesPayload;
 }
 
 export default async function HomePage() {
@@ -29,6 +31,13 @@ export default async function HomePage() {
     .catch(() => [] as HomepageBlock[]);
 
   const activeBlocks = Array.isArray(blocks) ? blocks.filter((b) => b.is_active) : [];
+
+  // "Shop by fabric" and "Shop by occasion" tiles, keyed by block ID
+  const tilesByBlockId: Record<string, Tile[]> = {};
+  await Promise.all(activeBlocks.map(async (b) => {
+    if (b.type === 'fabric_tiles') tilesByBlockId[b.id] = await resolveFabricTiles(b.payload as FabricTilesPayload);
+    if (b.type === 'occasion_tiles') tilesByBlockId[b.id] = await resolveOccasionTiles(b.payload as OccasionTilesPayload);
+  }));
 
   // Fetch products for all product sections in parallel (keyed by block ID)
   const productsByBlockId: Record<string, ProductListItem[]> = {};
@@ -137,6 +146,12 @@ export default async function HomePage() {
               spotlight={spotlights[block.id]}
             />
           );
+        }
+        if (block.type === 'fabric_tiles') {
+          return <FabricTiles key={block.id} payload={block.payload as FabricTilesPayload} tiles={tilesByBlockId[block.id] ?? []} />;
+        }
+        if (block.type === 'occasion_tiles') {
+          return <OccasionTiles key={block.id} payload={block.payload as OccasionTilesPayload} tiles={tilesByBlockId[block.id] ?? []} />;
         }
         return null;
       })}

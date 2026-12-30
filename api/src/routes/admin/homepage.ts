@@ -7,9 +7,12 @@ import { randomUUID } from 'crypto';
 import pool from '../../db/client';
 import { requireAuth } from '../../middleware/auth';
 import { getRedisClient } from '../../redis';
+import { refreshStorefront } from '../../services/storefront-refresh';
 
 const router = Router();
 const CACHE_KEY = 'homepage:blocks';
+const BLOCK_TYPES = ['banner', 'product_section', 'fabric_tiles', 'occasion_tiles'];
+const TYPE_ERROR = { message: `type must be one of: ${BLOCK_TYPES.join(', ')}`, code: 'VALIDATION_ERROR' };
 
 // ── File upload setup ─────────────────────────────────────────────────────────
 const UPLOAD_DIR = path.resolve(__dirname, '../../../uploads');
@@ -33,6 +36,8 @@ async function bustCache(): Promise<void> {
   } catch {
     // Cache bust failure is non-fatal
   }
+  // The homepage shows the change now, not when its 5-minute cache runs out.
+  void refreshStorefront();
 }
 
 // GET /api/admin/homepage/blocks — enriched with source_collection for product_section blocks
@@ -94,10 +99,8 @@ router.post('/blocks', requireAuth, async (req, res, next) => {
   try {
     const { type, display_order = 0, is_active = true, payload = {} } = req.body as Record<string, unknown>;
 
-    if (!type || !['banner', 'product_section'].includes(type as string)) {
-      res.status(422).json({
-        error: { message: "type must be 'banner' or 'product_section'", code: 'VALIDATION_ERROR' },
-      });
+    if (!type || !BLOCK_TYPES.includes(type as string)) {
+      res.status(422).json({ error: TYPE_ERROR });
       return;
     }
 
@@ -110,6 +113,26 @@ router.post('/blocks', requireAuth, async (req, res, next) => {
 
     await bustCache();
     res.status(201).json({ data: block });
+  } catch (err) { next(err); }
+});
+
+// POST /api/admin/homepage/tile-image — multipart "image". Saves a picture for
+// a tile of a "Shop by occasion" section and returns its address; the tile
+// keeps it once the section is saved.
+router.post('/tile-image', requireAuth, upload.single('image'), async (req, res, next) => {
+  try {
+    if (!req.file) {
+      res.status(400).json({ error: { message: 'No image file provided', code: 'NO_FILE' } });
+      return;
+    }
+    // Tiles are portrait (4:5) and at most ~320px wide on screen.
+    const filename = `${randomUUID()}.webp`;
+    await sharp(req.file.buffer)
+      .rotate()
+      .resize({ width: 900, withoutEnlargement: true })
+      .webp({ quality: 85, effort: 5 })
+      .toFile(path.join(UPLOAD_DIR, filename));
+    res.status(201).json({ data: { path: `/uploads/${filename}` } });
   } catch (err) { next(err); }
 });
 
@@ -227,8 +250,8 @@ router.put('/blocks/:id', requireAuth, async (req, res, next) => {
     let i = 1;
 
     if (type !== undefined) {
-      if (!['banner', 'product_section'].includes(type as string)) {
-        res.status(422).json({ error: { message: "type must be 'banner' or 'product_section'", code: 'VALIDATION_ERROR' } });
+      if (!BLOCK_TYPES.includes(type as string)) {
+        res.status(422).json({ error: TYPE_ERROR });
         return;
       }
       setClauses.push(`type = $${i}`); params.push(type); i++;

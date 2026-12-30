@@ -319,6 +319,54 @@ describe('Admin homepage blocks CRUD', () => {
       .send({ type: 'invalid_type', payload: {} });
     expect(res.status).toBe(422);
   });
+
+  it('starts with hidden "Shop by fabric" and "Shop by occasion" blocks', async () => {
+    const res = await request(app)
+      .get('/api/admin/homepage/blocks')
+      .set('Authorization', `Bearer ${adminToken}`);
+    const tiles = res.body.data.filter((b: { type: string }) => b.type.endsWith('_tiles'));
+    expect(tiles.map((b: { type: string }) => b.type).sort()).toEqual(['fabric_tiles', 'occasion_tiles']);
+    expect(tiles.every((b: { is_active: boolean }) => b.is_active === false)).toBe(true);
+    const pub = await request(app).get('/api/homepage/blocks');
+    expect(pub.body.data.some((b: { type: string }) => b.type.endsWith('_tiles'))).toBe(false);
+  });
+
+  it('creates, shows and edits a tile section', async () => {
+    const created = await request(app)
+      .post('/api/admin/homepage/blocks')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ type: 'occasion_tiles', is_active: false, payload: { heading: 'Dress for it', tiles: [] } });
+    expect(created.status).toBe(201);
+    const id = created.body.data.id;
+    const shown = await request(app)
+      .put(`/api/admin/homepage/blocks/${id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ is_active: true, payload: { heading: 'Dress for it', tiles: [{ tag_id: '00000000-0000-0000-0000-000000000000', label: 'Festive' }] } });
+    expect(shown.status).toBe(200);
+    expect(shown.body.data.is_active).toBe(true);
+    expect(shown.body.data.payload.tiles[0].label).toBe('Festive');
+    const pub = await request(app).get('/api/homepage/blocks');
+    expect(pub.body.data.some((b: { id: string }) => b.id === id)).toBe(true);
+    await request(app).delete(`/api/admin/homepage/blocks/${id}`).set('Authorization', `Bearer ${adminToken}`);
+  });
+
+  it('saves a tile picture as a web address', async () => {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    const res = await request(app)
+      .post('/api/admin/homepage/tile-image')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .attach('image', png, { filename: 'tile.png', contentType: 'image/png' });
+    expect(res.status).toBe(201);
+    expect(res.body.data.path).toMatch(/^\/uploads\/[0-9a-f-]+\.webp$/);
+  });
+
+  it('tile picture upload needs a file', async () => {
+    const res = await request(app)
+      .post('/api/admin/homepage/tile-image')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(res.status).toBe(400);
+  });
 });
 
 // ── GET /api/admin/tag-groups ─────────────────────────────────────────────────
