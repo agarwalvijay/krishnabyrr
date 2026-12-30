@@ -587,7 +587,7 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
                         {order.payment_status.replace(/_/g, ' ')}
                       </p>
                       <p className="text-[11px] text-kb-muted mt-1 leading-snug">
-                        Set by Razorpay. Use Capture, Void or Refund below.
+                        Set by Razorpay. Use Capture, Void or Refund above.
                       </p>
                     </>
                   ) : (
