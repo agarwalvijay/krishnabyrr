@@ -141,6 +141,77 @@ describe('Razorpay admin payment flows', () => {
     expect(product.stock_qty).toBe(5);
   });
 
+  it('a full refund of an unshipped order also cancels it and puts the stock back', async () => {
+    const order = await makeOrder({
+      orderNumber: 'KB-RZP-FULLREF', paymentStatus: 'paid', total: 900, capturedAmount: 900, stockQty: 4,
+    });
+    const res = await request(app)
+      .post(`/api/admin/orders/${order.id}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({});
+    expect(res.status).toBe(200);
+    expect(res.body.data.payment_status).toBe('refunded');
+    expect(res.body.data.fulfillment_status).toBe('cancelled');
+    expect(res.body.data.cancelled).toBe(true);
+    const { rows: [product] } = await db.query<{ stock_qty: number }>('SELECT stock_qty FROM products WHERE id = $1', [productId]);
+    expect(product.stock_qty).toBe(5);
+  });
+
+  it('a full refund of a shipped order does not cancel it or touch stock', async () => {
+    const order = await makeOrder({
+      orderNumber: 'KB-RZP-SHIPREF', paymentStatus: 'paid', fulfillmentStatus: 'fulfilled',
+      total: 900, capturedAmount: 900, stockQty: 4,
+    });
+    const res = await request(app)
+      .post(`/api/admin/orders/${order.id}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({});
+    expect(res.status).toBe(200);
+    expect(res.body.data.payment_status).toBe('refunded');
+    expect(res.body.data.fulfillment_status).toBe('fulfilled');
+    const { rows: [product] } = await db.query<{ stock_qty: number }>('SELECT stock_qty FROM products WHERE id = $1', [productId]);
+    expect(product.stock_qty).toBe(4);
+  });
+
+  it('will not mark an order shipped until its payment is captured', async () => {
+    const order = await makeOrder({ orderNumber: 'KB-RZP-SHIPAUTH' });
+    const ship = () => request(app)
+      .patch(`/api/admin/orders/${order.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ fulfillment_status: 'fulfilled', courier_name: 'Delhivery' });
+
+    const early = await ship();
+    expect(early.status).toBe(422);
+    expect(early.body.error.code).toBe('NOT_PAID');
+
+    const cap = await request(app).post(`/api/admin/orders/${order.id}/capture`).set('Authorization', `Bearer ${adminToken}`).send({});
+    expect(cap.status).toBe(200);
+    expect((await ship()).status).toBe(200);
+  });
+
+  it('cancelling goes through Cancel Order, and a cancelled order cannot be reopened', async () => {
+    const order = await makeOrder({ orderNumber: 'KB-RZP-NOREOPEN', paymentStatus: 'paid', capturedAmount: 1000 });
+    const patch = (body: Record<string, unknown>) => request(app)
+      .patch(`/api/admin/orders/${order.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send(body);
+
+    const viaDropdown = await patch({ fulfillment_status: 'cancelled' });
+    expect(viaDropdown.status).toBe(422);
+    expect(viaDropdown.body.error.code).toBe('USE_CANCEL');
+
+    expect((await request(app).post(`/api/admin/orders/${order.id}/cancel`).set('Authorization', `Bearer ${adminToken}`).send({})).status).toBe(200);
+
+    const reopen = await patch({ fulfillment_status: 'unfulfilled' });
+    expect(reopen.status).toBe(409);
+    expect(reopen.body.error.code).toBe('ORDER_CANCELLED');
+
+    // Notes can still be saved on it (the screen sends the unchanged status too).
+    const notes = await patch({ fulfillment_status: 'cancelled', admin_notes: 'customer changed mind' });
+    expect(notes.status).toBe(200);
+    expect(notes.body.data.fulfillment_status).toBe('cancelled');
+  });
+
   it('issues a partial refund while keeping payment_status paid and recording the refund ledger', async () => {
     const order = await makeOrder({
       orderNumber: 'KB-RZP-PARTIAL',

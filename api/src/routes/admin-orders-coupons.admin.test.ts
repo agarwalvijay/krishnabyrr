@@ -217,6 +217,36 @@ describe('PATCH /api/admin/orders/:id', () => {
     await testPool.query(`DELETE FROM orders WHERE id = $1`, [o.id]);
   });
 
+  it('the exchange window starts when the order ships, once', async () => {
+    const { rows: [o] } = await testPool.query(
+      `INSERT INTO orders (
+         customer_id, order_number, line_items, subtotal, discount_amount,
+         shipping_amount, gst_amount, total, payment_status,
+         fulfillment_status, shipping_address, policy_snapshot, exchange_eligible_until
+       )
+       VALUES ($1, 'KB-TEST-003', '[]', 100, 0, 0, 5, 105, 'paid', 'unfulfilled', '{"name": "Window Test"}',
+               '{"exchange_active": true, "exchange_window_days": 7}', NOW() - INTERVAL '1 day')
+       RETURNING id`,
+      [customerId]
+    );
+    const save = (body: Record<string, unknown>) => request(app)
+      .patch(`/api/admin/orders/${o.id}`).set('Authorization', `Bearer ${adminToken}`).send(body);
+    const until = async () => (await testPool.query(
+      `SELECT (EXTRACT(EPOCH FROM (exchange_eligible_until - NOW())) / 86400)::float AS days FROM orders WHERE id = $1`, [o.id],
+    )).rows[0].days as number;
+
+    expect((await save({ fulfillment_status: 'fulfilled' })).status).toBe(200);
+    const first = await until();
+    expect(first).toBeGreaterThan(6.9);
+    expect(first).toBeLessThanOrEqual(7);
+
+    await testPool.query(`UPDATE orders SET exchange_eligible_until = NOW() + INTERVAL '3 days' WHERE id = $1`, [o.id]);
+    expect((await save({ fulfillment_status: 'fulfilled', admin_notes: 'later save' })).status).toBe(200);
+    expect(await until()).toBeLessThan(3.01); // not restarted by a later save
+
+    await testPool.query(`DELETE FROM orders WHERE id = $1`, [o.id]);
+  });
+
   it('a save without payment_status leaves the payment status alone', async () => {
     const res = await request(app)
       .patch(`/api/admin/orders/${orderId}`)

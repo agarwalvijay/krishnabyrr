@@ -626,6 +626,41 @@ router.patch('/:id', requireAuth, async (req, res, next) => {
 
     const VALID_PAYMENT   = ['pending_confirmation', 'authorized', 'paid', 'failed', 'refunded'] as const;
     const VALID_FULFIL    = ['unfulfilled', 'partially_fulfilled', 'fulfilled', 'cancelled'] as const;
+    const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+
+    const { rows: [current] } = await pool.query<{ fulfillment_status: string; payment_status: string }>(
+      `SELECT fulfillment_status, payment_status FROM orders WHERE ${isUUID ? 'id = $1' : 'order_number = $1'}`,
+      [id],
+    );
+    if (!current) {
+      res.status(404).json({ error: { message: 'Order not found', code: 'NOT_FOUND' } });
+      return;
+    }
+    const fulfilChange = fulfillment_status !== undefined && fulfillment_status !== current.fulfillment_status;
+    // Cancelling refunds, restores stock and tells the customer: only the
+    // cancel endpoint does all that. A cancelled order's stock is already back
+    // on sale, so it can't be reopened here either.
+    if (fulfilChange && fulfillment_status === 'cancelled') {
+      res.status(422).json({ error: { message: 'Use Cancel Order to cancel an order: it also refunds and restores stock.', code: 'USE_CANCEL' } });
+      return;
+    }
+    if (fulfilChange && current.fulfillment_status === 'cancelled') {
+      res.status(409).json({ error: { message: 'This order is cancelled and its stock is back on sale; it cannot be reopened.', code: 'ORDER_CANCELLED' } });
+      return;
+    }
+    // Shipping before the money is collected risks Razorpay refunding it later.
+    if (fulfilChange && (fulfillment_status === 'fulfilled' || fulfillment_status === 'partially_fulfilled')
+        && (payment_status ?? current.payment_status) !== 'paid') {
+      res.status(422).json({
+        error: {
+          message: current.payment_status === 'authorized'
+            ? 'Capture the payment before marking the order shipped.'
+            : 'Only a paid order can be marked shipped.',
+          code: 'NOT_PAID',
+        },
+      });
+      return;
+    }
 
     const setClauses = ['updated_at = NOW()'];
     const params: unknown[] = [];
@@ -651,8 +686,14 @@ router.patch('/:id', requireAuth, async (req, res, next) => {
         return;
       }
       setClauses.push(`fulfillment_status = $${i}`); params.push(fulfillment_status); i++;
-      // Set fulfilled_at when marking as fulfilled
+      // Set fulfilled_at when marking as fulfilled. The exchange window starts
+      // then (the first time), not when the order was placed, so the customer
+      // has the full window once the parcel is on its way.
       if (fulfillment_status === 'fulfilled') {
+        setClauses.push(`exchange_eligible_until = CASE
+            WHEN fulfilled_at IS NULL AND COALESCE((policy_snapshot->>'exchange_active')::boolean, false)
+              THEN NOW() + make_interval(days => COALESCE((policy_snapshot->>'exchange_window_days')::int, 7))
+            ELSE exchange_eligible_until END`);
         setClauses.push(`fulfilled_at = COALESCE(fulfilled_at, NOW())`);
       }
     }
@@ -661,7 +702,6 @@ router.patch('/:id', requireAuth, async (req, res, next) => {
     if (tracking_url !== undefined)    { setClauses.push(`tracking_url = $${i}`);    params.push(tracking_url); i++; }
     if (admin_notes !== undefined)     { setClauses.push(`admin_notes = $${i}`);     params.push(admin_notes); i++; }
 
-    const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
     params.push(id);
     // RETURNING gives the new row; the subquery reads the status from before
     // the update, so "shipped" goes out only when the order first becomes
@@ -1194,17 +1234,26 @@ router.post('/:id/refund', requireAuth, async (req, res, next) => {
       const newRefundedAmount  = alreadyRefunded + refundAmount;
       const isFullyRefunded    = newRefundedAmount >= refundableCeiling - 0.01;
       const newPaymentStatus   = isFullyRefunded ? 'refunded' : 'paid';
+      // All the money back on an order not yet shipped means no sale: cancel it
+      // so its piece goes back on sale, as Cancel Order would.
+      const alsoCancel         = isFullyRefunded && order.fulfillment_status === 'unfulfilled';
 
       const { rows: [updated] } = await client.query(
         `UPDATE orders SET
            refunded_amount    = $1,
            razorpay_refund_id = $2,
            payment_status     = $3,
+           fulfillment_status = CASE WHEN $5::boolean THEN 'cancelled' ELSE fulfillment_status END,
            updated_at         = NOW()
          WHERE id = $4
          RETURNING *`,
-        [newRefundedAmount, razorpayRefundId, newPaymentStatus, order.id]
+        [newRefundedAmount, razorpayRefundId, newPaymentStatus, order.id, alsoCancel]
       );
+      if (alsoCancel) {
+        await releaseOrderHolds(client, order, {
+          reason: `Order ${order.order_number} fully refunded before shipping`, adminUserId: req.user?.id ?? null,
+        });
+      }
 
       // Record the individual refund transaction inside the same transaction so
       // it either commits with the order update or rolls back together.
@@ -1214,7 +1263,20 @@ router.post('/:id/refund', requireAuth, async (req, res, next) => {
       );
 
       await client.query('COMMIT');
-      res.json({ data: { ...updated, razorpay_refund_id: razorpayRefundId } });
+      res.json({ data: { ...updated, razorpay_refund_id: razorpayRefundId, cancelled: alsoCancel } });
+
+      if (alsoCancel) {
+        const { rows: [cust] } = await pool.query<{ phone: string | null; name: string | null }>(
+          'SELECT phone, name FROM customers WHERE id = $1', [order.customer_id],
+        );
+        const addr = order.shipping_address as { phone?: string; name?: string } | null;
+        const phone = cust?.phone ?? addr?.phone;
+        if (phone) {
+          sendOrderCancelled({
+            phone, name: cust?.name ?? addr?.name ?? '', orderNumber: order.order_number, refundAmount: newRefundedAmount,
+          });
+        }
+      }
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
       throw err;

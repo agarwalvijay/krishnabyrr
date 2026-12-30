@@ -203,7 +203,10 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
       queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
       queryClient.invalidateQueries({ queryKey: ['admin-order', orderId] });
     },
-    onError: () => toast.error('Update failed'),
+    onError: (err: unknown) => {
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message;
+      toast.error(msg ?? 'Update failed');
+    },
   });
 
   const cancelMutation = useMutation({
@@ -231,8 +234,9 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
 
   const refundMutation = useMutation({
     mutationFn: (amount: number | null) => api.post(`/admin/orders/${orderId}/refund`, { amount }),
-    onSuccess: () => {
-      toast.success('Refund issued successfully');
+    onSuccess: (resp) => {
+      const cancelled = (resp.data as { data?: { cancelled?: boolean } })?.data?.cancelled;
+      toast.success(cancelled ? 'Refund issued — order cancelled and stock restored' : 'Refund issued successfully');
       setRefundAmount('');
       queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
       queryClient.invalidateQueries({ queryKey: ['admin-order', orderId] });
@@ -290,6 +294,15 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
   });
 
   const order = (data as { data: OrderDetail } | undefined)?.data;
+
+  // After any action (capture, void, cancel, refund, save) the order reloads;
+  // the status pickers follow it, so a later Save never sends a stale status
+  // (that used to reopen a just-cancelled order).
+  useEffect(() => {
+    if (!order) return;
+    setFulfillmentStatus(order.fulfillment_status);
+    setPaymentStatus(order.payment_status);
+  }, [order?.fulfillment_status, order?.payment_status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Razorpay payments move only through Capture, Void and Refund, which also
   // move the money; the dropdown would change the label without moving any.
@@ -458,15 +471,30 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
                 </div>
                 <div>
                   <label className="block text-xs text-kb-muted mb-1">Fulfillment</label>
-                  <select
-                    value={fulfillmentStatus}
-                    onChange={(e) => setFulfillmentStatus(e.target.value)}
-                    className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
-                  >
-                    {['unfulfilled', 'partially_fulfilled', 'fulfilled', 'cancelled'].map((s) => (
-                      <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>
-                    ))}
-                  </select>
+                  {order.fulfillment_status === 'cancelled' ? (
+                    <p className="w-full border border-gray-100 bg-gray-50 rounded-md px-3 py-2 text-sm text-kb-charcoal">Cancelled</p>
+                  ) : (
+                    <>
+                      <select
+                        value={fulfillmentStatus}
+                        onChange={(e) => setFulfillmentStatus(e.target.value)}
+                        className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
+                      >
+                        {/* Cancelling is the Cancel Order button: it also refunds and restores stock. */}
+                        {['unfulfilled', 'partially_fulfilled', 'fulfilled'].map((s) => (
+                          <option key={s} value={s}
+                            disabled={s !== 'unfulfilled' && s !== order.fulfillment_status && (razorpayManaged ? order.payment_status : paymentStatus) !== 'paid'}>
+                            {s.replace(/_/g, ' ')}
+                          </option>
+                        ))}
+                      </select>
+                      {order.fulfillment_status === 'unfulfilled' && (razorpayManaged ? order.payment_status : paymentStatus) !== 'paid' && (
+                        <p className="text-[11px] text-kb-muted mt-1 leading-snug">
+                          {order.payment_status === 'authorized' ? 'Capture the payment before shipping.' : 'Mark it paid before shipping.'}
+                        </p>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
             </section>
@@ -549,6 +577,11 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
                         <label className="block text-xs text-kb-muted mb-1">
                           Amount (₹) — leave blank for full {fmt(remaining)}
                         </label>
+                        {order.fulfillment_status === 'unfulfilled' && (
+                          <p className="text-[11px] text-amber-700 mb-1">
+                            A full refund of this unshipped order also cancels it and puts its stock back on sale.
+                          </p>
+                        )}
                         <input
                           ref={refundInputRef}
                           type="number"
