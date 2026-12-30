@@ -154,6 +154,31 @@ function IdRow({ label, value, href }: { label: string; value: string; href?: st
   );
 }
 
+// ── Couriers ──────────────────────────────────────────────────────────────────
+
+/**
+ * Couriers in the picker, with the customer's tracking link for a tracking
+ * number. Links checked 30 Dec 2026: Delhivery, Blue Dart, Shiprocket and
+ * Ekart take the number in the address; DTDC and Xpressbees open their
+ * tracking page with it (it may need entering again there); India Post has
+ * no direct link, so none is made.
+ */
+const COURIERS: Array<{ name: string; link?: (n: string) => string }> = [
+  { name: 'Delhivery',  link: (n) => `https://www.delhivery.com/track-v2/package/${n}` },
+  { name: 'Blue Dart',  link: (n) => `https://www.bluedart.com/web/guest/trackdartresult?trackFor=0&trackNo=${n}` },
+  { name: 'DTDC',       link: (n) => `https://www.dtdc.com/track-your-shipment/?awb=${n}` },
+  { name: 'Shiprocket', link: (n) => `https://shiprocket.co/tracking/${n}` },
+  { name: 'Xpressbees', link: (n) => `https://www.xpressbees.com/shipment/tracking?awbNo=${n}` },
+  { name: 'Ekart',      link: (n) => `https://ekartlogistics.com/ekartlogistics-web/shipmenttrack/${n}` },
+  { name: 'India Post' },
+];
+
+function courierLink(courier: string, number: string): string {
+  const c = COURIERS.find((x) => x.name === courier);
+  const n = number.trim();
+  return c?.link && n ? c.link(encodeURIComponent(n)) : '';
+}
+
 // ── Order Detail Slide-Over ───────────────────────────────────────────────────
 
 function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => void }) {
@@ -163,6 +188,9 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
   const [courierName, setCourierName]             = useState('');
   const [trackingNumber, setTrackingNumber]       = useState('');
   const [trackingUrl, setTrackingUrl]             = useState('');
+  // A link typed by hand is kept; otherwise it follows the courier and number.
+  const [urlByHand, setUrlByHand]                 = useState(false);
+  const [otherCourier, setOtherCourier]           = useState(false);
   const [adminNotes, setAdminNotes]               = useState('');
   const [initialized, setInitialized]             = useState(false);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
@@ -188,6 +216,8 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
         setCourierName(o.courier_name ?? '');
         setTrackingNumber(o.tracking_number ?? '');
         setTrackingUrl(o.tracking_url ?? '');
+        setUrlByHand(!!o.tracking_url && o.tracking_url !== courierLink(o.courier_name ?? '', o.tracking_number ?? ''));
+        setOtherCourier(!!o.courier_name && !COURIERS.some((c) => c.name === o.courier_name));
         setAdminNotes(o.admin_notes ?? '');
         setInitialized(true);
       }
@@ -198,8 +228,9 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
   const patchMutation = useMutation({
     mutationFn: (payload: Record<string, unknown>) =>
       api.patch(`/admin/orders/${orderId}`, payload),
-    onSuccess: () => {
-      toast.success('Order updated');
+    onSuccess: (_resp, payload) => {
+      const shipped = payload.fulfillment_status === 'fulfilled' && order?.fulfillment_status !== 'fulfilled';
+      toast.success(shipped ? 'Marked as shipped' : 'Order updated');
       queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
       queryClient.invalidateQueries({ queryKey: ['admin-order', orderId] });
     },
@@ -308,9 +339,9 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
   // move the money; the dropdown would change the label without moving any.
   const razorpayManaged = !!order && (order.payment_method === 'razorpay' || !!order.razorpay_payment_id || !!order.razorpay_order_id);
 
-  const handleSave = () => {
+  const handleSave = (ship = false) => {
     patchMutation.mutate({
-      fulfillment_status: fulfillmentStatus,
+      fulfillment_status: ship ? 'fulfilled' : fulfillmentStatus,
       ...(razorpayManaged || paymentStatus === order?.payment_status ? {} : { payment_status: paymentStatus }),
       courier_name:       courierName || null,
       tracking_number:    trackingNumber || null,
@@ -636,22 +667,90 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
             <section>
               <h3 className="text-sm font-semibold text-kb-charcoal mb-3">Tracking</h3>
               <div className="grid grid-cols-2 gap-2">
-                {[
-                  { label: 'Courier', value: courierName, setter: setCourierName, placeholder: 'e.g. Delhivery', wide: false },
-                  { label: 'Tracking Number', value: trackingNumber, setter: setTrackingNumber, placeholder: '', wide: false },
-                  { label: 'Tracking URL', value: trackingUrl, setter: setTrackingUrl, placeholder: 'https://', wide: true },
-                ].map(({ label, value, setter, placeholder, wide }) => (
-                  <div key={label} className={wide ? 'col-span-2' : ''}>
-                    <label className="block text-xs text-kb-muted mb-1">{label}</label>
+                <div>
+                  <label className="block text-xs text-kb-muted mb-1">Courier</label>
+                  <select
+                    value={otherCourier ? 'other' : courierName}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      const other = v === 'other';
+                      setOtherCourier(other);
+                      const name = other ? '' : v;
+                      setCourierName(name);
+                      if (!urlByHand) setTrackingUrl(courierLink(name, trackingNumber));
+                    }}
+                    className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
+                  >
+                    <option value="">Choose…</option>
+                    {COURIERS.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                    <option value="other">Other…</option>
+                  </select>
+                  {otherCourier && (
                     <input
-                      value={value}
-                      onChange={(e) => setter(e.target.value)}
-                      placeholder={placeholder}
-                      className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
+                      value={courierName}
+                      onChange={(e) => setCourierName(e.target.value)}
+                      placeholder="Courier name"
+                      aria-label="Courier name"
+                      className="mt-2 w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
                     />
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs text-kb-muted mb-1">Tracking Number</label>
+                  <input
+                    value={trackingNumber}
+                    onChange={(e) => {
+                      setTrackingNumber(e.target.value);
+                      if (!urlByHand) setTrackingUrl(courierLink(courierName, e.target.value));
+                    }}
+                    className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs text-kb-muted mb-1">
+                    Tracking link <span className="font-normal">(the customer sees it on their order)</span>
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      value={trackingUrl}
+                      onChange={(e) => { setTrackingUrl(e.target.value); setUrlByHand(e.target.value !== ''); }}
+                      placeholder={COURIERS.find((c) => c.name === courierName && !c.link) ? 'No direct link for this courier' : 'Filled in from the courier and number'}
+                      className="flex-1 min-w-0 border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none"
+                    />
+                    {trackingUrl && (
+                      <a href={trackingUrl} target="_blank" rel="noopener noreferrer"
+                        className="px-3 py-2 rounded-md border border-gray-200 text-xs text-kb-teal hover:bg-gray-50 whitespace-nowrap self-center">
+                        Test ↗
+                      </a>
+                    )}
                   </div>
-                ))}
+                </div>
               </div>
+
+              {/* One step to ship: status, tracking and the customer's WhatsApp together */}
+              {order.fulfillment_status !== 'fulfilled' && order.fulfillment_status !== 'cancelled' && (() => {
+                const paid = razorpayManaged ? order.payment_status === 'paid' : paymentStatus === 'paid';
+                return (
+                  <div className="mt-3">
+                    <button
+                      type="button"
+                      disabled={!paid || patchMutation.isPending}
+                      onClick={() => {
+                        if (!trackingNumber.trim() && !confirm('Mark as shipped without a tracking number?')) return;
+                        handleSave(true);
+                      }}
+                      className="w-full py-2.5 rounded-lg bg-kb-charcoal text-white text-sm font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      {patchMutation.isPending ? 'Saving…' : 'Mark as shipped & notify customer'}
+                    </button>
+                    <p className="text-[11px] text-kb-muted mt-1 leading-snug">
+                      {paid
+                        ? 'Saves the tracking details, marks the order fulfilled and sends the customer the "shipped" WhatsApp.'
+                        : order.payment_status === 'authorized' ? 'Capture the payment first.' : 'Mark the payment paid first.'}
+                    </p>
+                  </div>
+                );
+              })()}
             </section>
 
             {/* Admin notes */}
@@ -917,7 +1016,7 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
         <div className="sticky bottom-0 bg-white border-t border-gray-100 px-5 py-4 space-y-2">
           <div className="flex gap-3">
             <button
-              onClick={handleSave}
+              onClick={() => handleSave()}
               disabled={patchMutation.isPending}
               className="flex-1 py-2.5 rounded-lg bg-kb-teal text-white text-sm font-medium hover:opacity-90 disabled:opacity-50"
             >
