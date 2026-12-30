@@ -7,7 +7,7 @@ const router = Router();
 // GET /api/admin/dashboard
 router.get('/', requireAuth, async (_req, res, next) => {
   try {
-    const [revenue, orders, products, customers, recentOrders] = await Promise.all([
+    const [revenue, orders, products, customers, recentOrders, toCapture] = await Promise.all([
       // Revenue: today / this month / all-time (paid orders only)
       pool.query<{
         today: string; this_month: string; all_time: string;
@@ -71,6 +71,23 @@ router.get('/', requireAuth, async (_req, res, next) => {
         ORDER BY created_at DESC
         LIMIT 10
       `),
+
+      // Razorpay payments authorized but not captured. Razorpay refunds one
+      // 3 days after it was made; created_at is the order, a little before
+      // the payment, so the deadline shown errs early.
+      pool.query(`
+        SELECT
+          id, order_number, total, fulfillment_status,
+          created_at + INTERVAL '3 days' AS capture_by,
+          COALESCE(
+            (SELECT name FROM customers WHERE id = o.customer_id),
+            shipping_address->>'name'
+          ) AS customer_name
+        FROM orders o
+        WHERE payment_method = 'razorpay' AND payment_status = 'authorized'
+        ORDER BY created_at
+        LIMIT 20
+      `),
     ]);
 
     res.json({
@@ -80,6 +97,7 @@ router.get('/', requireAuth, async (_req, res, next) => {
         products:      products.rows[0],
         customers:     customers.rows[0],
         recent_orders: recentOrders.rows,
+        to_capture:    toCapture.rows,
       },
     });
   } catch (err) { next(err); }

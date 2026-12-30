@@ -3,6 +3,7 @@ import Razorpay from 'razorpay';
 import pool from '../../db/client';
 import { requireAuth } from '../../middleware/auth';
 import { pushToCustomer } from '../../services/push';
+import { releaseOrderHolds } from '../../services/order-release';
 import { streamInvoicePdf } from '../../services/invoice-pdf';
 import { streamShippingLabelPdf } from '../../services/shipping-label-pdf';
 import {
@@ -819,43 +820,8 @@ router.post('/:id/cancel', requireAuth, async (req, res, next) => {
     try {
       await client.query('BEGIN');
 
-      // Idempotency check — if any 'order_cancelled' log already exists for this
-      // order, stock has already been restored. Skip the restore but still proceed
-      // with status updates.
-      const { rows: priorRestores } = await client.query<{ exists: boolean }>(
-        `SELECT EXISTS(
-           SELECT 1 FROM inventory_log
-           WHERE order_id = $1 AND change_type = 'order_cancelled'
-         ) AS exists`,
-        [order.id]
-      );
-      const alreadyRestored = priorRestores[0]?.exists === true;
-
-      const lineItems = order.line_items as Array<{ product_id: string; quantity: number; name: string }>;
-
-      if (!alreadyRestored) {
-        // Restore stock for each line item
-        for (const item of lineItems) {
-          const { rows: [prod] } = await client.query<{ stock_qty: number }>(
-            'SELECT stock_qty FROM products WHERE id = $1 FOR UPDATE',
-            [item.product_id]
-          );
-          if (prod) {
-            const qtyAfter = prod.stock_qty + item.quantity;
-            await client.query(
-              'UPDATE products SET stock_qty = $1, updated_at = NOW() WHERE id = $2',
-              [qtyAfter, item.product_id]
-            );
-            await client.query(
-              `INSERT INTO inventory_log
-                 (product_id, change_type, qty_before, qty_change, qty_after, reason, order_id, admin_user_id)
-               VALUES ($1, 'order_cancelled', $2, $3, $4, $5, $6, $7)`,
-              [item.product_id, prod.stock_qty, item.quantity, qtyAfter,
-               `Order ${order.order_number} cancelled`, order.id, req.user?.id ?? null]
-            );
-          }
-        }
-      }
+      // Stock, coupon use and customer totals go back (once per order).
+      await releaseOrderHolds(client, order, { reason: `Order ${order.order_number} cancelled`, adminUserId: req.user?.id ?? null });
 
       // Build warning messages for non-Razorpay payment paths
       if (force_no_refund && order.payment_status === 'paid') {
@@ -1076,40 +1042,9 @@ router.post('/:id/void', requireAuth, async (req, res, next) => {
     try {
       await client.query('BEGIN');
 
-      // Idempotency — skip stock restore if a prior cancel/void already did it.
-      const { rows: priorRestores } = await client.query<{ exists: boolean }>(
-        `SELECT EXISTS(
-           SELECT 1 FROM inventory_log
-           WHERE order_id = $1 AND change_type = 'order_cancelled'
-         ) AS exists`,
-        [order.id]
-      );
-      const alreadyRestored = priorRestores[0]?.exists === true;
-
-      const lineItems = order.line_items as Array<{ product_id: string; quantity: number; name: string }>;
-
-      if (!alreadyRestored) {
-        for (const item of lineItems) {
-          const { rows: [prod] } = await client.query<{ stock_qty: number }>(
-            'SELECT stock_qty FROM products WHERE id = $1 FOR UPDATE',
-            [item.product_id]
-          );
-          if (prod) {
-            const qtyAfter = prod.stock_qty + item.quantity;
-            await client.query(
-              'UPDATE products SET stock_qty = $1, updated_at = NOW() WHERE id = $2',
-              [qtyAfter, item.product_id]
-            );
-            await client.query(
-              `INSERT INTO inventory_log
-                 (product_id, change_type, qty_before, qty_change, qty_after, reason, order_id, admin_user_id)
-               VALUES ($1, 'order_cancelled', $2, $3, $4, $5, $6, $7)`,
-              [item.product_id, prod.stock_qty, item.quantity, qtyAfter,
-               `Order ${order.order_number} voided (auth not captured)`, order.id, req.user?.id ?? null]
-            );
-          }
-        }
-      }
+      await releaseOrderHolds(client, order, {
+        reason: `Order ${order.order_number} voided (auth not captured)`, adminUserId: req.user?.id ?? null,
+      });
 
       const { rows: [updated] } = await client.query(
         `UPDATE orders SET

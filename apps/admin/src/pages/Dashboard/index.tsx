@@ -20,6 +20,62 @@ interface DashboardData {
     total: number; new_this_month: number;
   };
   recent_orders: RecentOrder[];
+  to_capture?: ToCapture[];
+}
+
+interface ToCapture {
+  id: string;
+  order_number: string;
+  total: string;
+  fulfillment_status: string;
+  capture_by: string;
+  customer_name: string | null;
+}
+
+function timeLeft(iso: string): { text: string; urgent: boolean } {
+  const ms = new Date(iso).getTime() - Date.now();
+  if (ms <= 0) return { text: 'Deadline passed', urgent: true };
+  const h = Math.floor(ms / 3_600_000);
+  const text = h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h left` : h >= 1 ? `${h}h left` : `${Math.max(1, Math.round(ms / 60_000))} min left`;
+  return { text, urgent: h < 24 };
+}
+
+/** Payments to capture before Razorpay refunds them. */
+function CapturePanel({ items }: { items: ToCapture[] }) {
+  if (items.length === 0) return null;
+  const urgent = items.some((o) => timeLeft(o.capture_by).urgent);
+  return (
+    <div className={`rounded-xl border p-4 ${urgent ? 'border-red-200 bg-red-50/60' : 'border-blue-200 bg-blue-50/50'}`}>
+      <div className="flex items-baseline justify-between gap-3 mb-1">
+        <h2 className="text-sm font-semibold text-kb-charcoal">
+          {items.length} payment{items.length === 1 ? '' : 's'} to capture
+        </h2>
+        <span className="text-xs text-kb-muted">Open an order and click Capture</span>
+      </div>
+      <p className="text-xs text-kb-muted mb-3">
+        Razorpay holds these payments for 3 days. One not captured by then is refunded to the
+        customer, and the order is cancelled automatically.
+      </p>
+      <ul className="divide-y divide-black/5">
+        {items.map((o) => {
+          const left = timeLeft(o.capture_by);
+          return (
+            <li key={o.id}>
+              <Link to={`/orders?open=${o.id}`} className="flex items-center gap-3 py-2 text-sm hover:opacity-80">
+                <span className="font-medium text-kb-teal w-28 flex-shrink-0">{o.order_number}</span>
+                <span className="flex-1 min-w-0 truncate text-kb-charcoal">{o.customer_name ?? '—'}</span>
+                <span className="font-medium">{fmtFull(o.total)}</span>
+                <span className={`w-36 text-right text-xs font-medium ${left.urgent ? 'text-red-600' : 'text-kb-muted'}`}
+                  title={`Capture by ${new Date(o.capture_by).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`}>
+                  {left.text}
+                </span>
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
 }
 
 interface RecentOrder {
@@ -117,6 +173,7 @@ export default function DashboardPage() {
   return (
     <AdminLayout title="Dashboard">
       <div className="space-y-6 max-w-5xl">
+        <CapturePanel items={d.to_capture ?? []} />
 
         {/* Revenue row */}
         <div>

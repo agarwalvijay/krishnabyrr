@@ -579,10 +579,12 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
 
             {/* Capture / Void — only for authorized Razorpay payments */}
             {order.payment_status === 'authorized' && order.razorpay_payment_id && (() => {
-              const authAt     = order.razorpay_authorized_at ? new Date(order.razorpay_authorized_at) : null;
               // Razorpay refunds an uncaptured payment 3 days after it was made
               // (the manual capture timeout under Capture and refund settings).
-              const expiresAt  = authAt ? new Date(authAt.getTime() + 3 * 24 * 60 * 60 * 1000) : null;
+              // Counted from the order, made just before the payment, so it errs
+              // early; the authorized time can be much later (the reconciler).
+              const madeAt     = new Date(order.created_at);
+              const expiresAt  = new Date(madeAt.getTime() + 3 * 24 * 60 * 60 * 1000);
               const hoursLeft  = expiresAt ? Math.max(0, Math.round((expiresAt.getTime() - Date.now()) / 3_600_000)) : null;
               const expireSoon = hoursLeft !== null && hoursLeft < 24;
               const authTotal  = parseFloat(order.total);
@@ -943,7 +945,9 @@ async function downloadPdf(url: string, filename: string, errorMsg: string): Pro
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
 export default function OrdersPage() {
-  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  // ?open=<order id>, e.g. from the dashboard's "payments to capture", opens that order.
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(
+    () => new URLSearchParams(window.location.search).get('open'));
   const [page, setPage]                       = useState(1);
   const [paymentFilter, setPaymentFilter]     = useState('');
   const [fulfillFilter, setFulfillFilter]     = useState('');

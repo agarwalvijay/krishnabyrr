@@ -12,18 +12,24 @@
  *      manual capture timeout in the Razorpay Dashboard).
  *   2. The customer abandons the checkout. The order stays 'pending' forever
  *      and the stock it took (often a one-of-a-kind piece) never comes back.
+ *   3. An authorized payment is never captured, and Razorpay refunds it when
+ *      the capture window runs out (or it is captured in the Razorpay
+ *      Dashboard instead of the admin). The order still says 'authorized'.
  *
  * Every few minutes the reconciler asks Razorpay about each pending order.
  * Authorized → mark it authorized and send the same notifications as
  * /verify-payment. Nothing paid after ABANDON_AFTER_MINUTES → cancel it and
- * return the stock.
+ * return the stock. It also asks about each authorized order: refunded or
+ * failed without capture → cancel it and give back what it took; captured
+ * at Razorpay → mark it paid.
  */
 
 import Razorpay from 'razorpay';
 import pool from '../db/client';
 import { notifyNewOrder } from './notifications';
 import { pushToCustomer } from './push';
-import { sendOrderConfirmed } from './whatsapp';
+import { sendOrderConfirmed, sendOrderCancelled } from './whatsapp';
+import { releaseOrderHolds } from './order-release';
 import { createClaimToken } from './claim-token';
 
 export function getRazorpay(): Razorpay | null {
@@ -137,56 +143,7 @@ export async function expireAbandonedOrder(orderId: string): Promise<boolean> {
       return false;
     }
 
-    const { rows: [{ exists: alreadyRestored }] } = await client.query<{ exists: boolean }>(
-      `SELECT EXISTS(SELECT 1 FROM inventory_log
-                      WHERE order_id = $1 AND change_type = 'order_cancelled') AS exists`,
-      [order.id],
-    );
-    if (!alreadyRestored) {
-      for (const item of order.line_items) {
-        const { rows: [prod] } = await client.query<{ stock_qty: number }>(
-          'SELECT stock_qty FROM products WHERE id = $1 FOR UPDATE',
-          [item.product_id],
-        );
-        if (!prod) continue;
-        const qtyAfter = prod.stock_qty + item.quantity;
-        await client.query(
-          'UPDATE products SET stock_qty = $1, updated_at = NOW() WHERE id = $2',
-          [qtyAfter, item.product_id],
-        );
-        await client.query(
-          `INSERT INTO inventory_log (product_id, change_type, qty_before, qty_change, qty_after, reason, order_id)
-           VALUES ($1, 'order_cancelled', $2, $3, $4, $5, $6)`,
-          [item.product_id, prod.stock_qty, item.quantity, qtyAfter,
-           `Order ${order.order_number} abandoned at checkout`, order.id],
-        );
-      }
-    }
-
-    if (order.coupon_code) {
-      const { rowCount } = await client.query(
-        'DELETE FROM coupon_redemptions WHERE order_id = $1',
-        [order.id],
-      );
-      if (rowCount) {
-        await client.query(
-          `UPDATE coupons SET current_use_count = GREATEST(current_use_count - 1, 0), updated_at = NOW()
-            WHERE LOWER(code) = LOWER($1)`,
-          [order.coupon_code],
-        );
-      }
-    }
-
-    if (order.customer_id) {
-      await client.query(
-        `UPDATE customers
-            SET total_orders   = GREATEST(total_orders - 1, 0),
-                lifetime_value = GREATEST(lifetime_value - $1, 0),
-                updated_at     = NOW()
-          WHERE id = $2`,
-        [parseFloat(order.total), order.customer_id],
-      );
-    }
+    await releaseOrderHolds(client, order, { reason: `Order ${order.order_number} abandoned at checkout` });
 
     await client.query('COMMIT');
     console.log(`[reconciler] ${order.order_number} abandoned — cancelled and stock restored`);
@@ -269,6 +226,150 @@ export async function reconcilePendingRazorpayOrders(
   return { authorized, expired };
 }
 
+// ── Authorized orders ─────────────────────────────────────────────────────────
+
+/** What the reconciler needs from Razorpay's payment record (amounts in paise). */
+export interface RazorpayPaymentState {
+  status: string;            // created | authorized | captured | refunded | failed
+  captured: boolean;
+  amount: number;
+  amount_refunded?: number;
+}
+
+type PaymentFetch = (razorpayPaymentId: string) => Promise<RazorpayPaymentState>;
+
+const appendNote = (n: number) =>
+  `TRIM(BOTH E'\\n' FROM COALESCE(admin_notes, '') || E'\\n' || $${n}::text)`;
+
+/**
+ * Razorpay refunded (or failed) a payment that was never captured, so no
+ * money was taken. An order not yet shipped is cancelled and gives back its
+ * stock, coupon use and customer totals; the customer is told. A shipped one
+ * only gets its payment marked voided and a note, for the owner to sort out.
+ */
+export async function voidUncapturedOrder(orderId: string, note: string): Promise<'cancelled' | 'flagged' | null> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [order] } = await client.query<{
+      id: string; order_number: string; customer_id: string | null; total: string;
+      coupon_code: string | null; fulfillment_status: string;
+      line_items: Array<{ product_id: string; quantity: number }>;
+      shipping_address: { name?: string; phone?: string } | null;
+    }>(
+      `SELECT id, order_number, customer_id, total::text, coupon_code, fulfillment_status, line_items, shipping_address
+         FROM orders WHERE id = $1 AND payment_status = 'authorized' FOR UPDATE`,
+      [orderId],
+    );
+    if (!order) { await client.query('ROLLBACK'); return null; }
+
+    const shipped = order.fulfillment_status === 'fulfilled';
+    if (shipped) {
+      await client.query(
+        `UPDATE orders SET payment_status = 'voided', admin_notes = ${appendNote(2)}, updated_at = NOW() WHERE id = $1`,
+        [order.id, `${note} WARNING: the order was already shipped, so no payment was collected for it.`],
+      );
+    } else {
+      await client.query(
+        `UPDATE orders SET payment_status = 'voided', fulfillment_status = 'cancelled',
+                admin_notes = ${appendNote(2)}, updated_at = NOW() WHERE id = $1`,
+        [order.id, note],
+      );
+      await releaseOrderHolds(client, order, { reason: `Order ${order.order_number}: payment not captured, refunded by Razorpay` });
+    }
+    await client.query('COMMIT');
+
+    if (!shipped) {
+      // Razorpay sends the money back on its own; tell the customer why.
+      const { rows: [cust] } = order.customer_id
+        ? await pool.query<{ phone: string | null; name: string | null }>('SELECT phone, name FROM customers WHERE id = $1', [order.customer_id])
+        : { rows: [undefined] };
+      const phone = cust?.phone ?? order.shipping_address?.phone;
+      if (phone) {
+        sendOrderCancelled({
+          phone,
+          name: cust?.name ?? order.shipping_address?.name ?? '',
+          orderNumber: order.order_number,
+          refundAmount: parseFloat(order.total),
+        });
+      }
+      if (order.customer_id) {
+        pushToCustomer(order.customer_id, {
+          title: 'Order cancelled',
+          body: `Order ${order.order_number} was cancelled and your payment is on its way back to you.`,
+          data: { type: 'order_cancelled', orderNumber: order.order_number },
+        }).catch(() => {});
+      }
+    }
+    console.log(`[reconciler] ${order.order_number}: payment refunded by Razorpay before capture — ${shipped ? 'flagged (already shipped)' : 'order cancelled, stock restored'}`);
+    return shipped ? 'flagged' : 'cancelled';
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** The payment was captured at Razorpay (e.g. in its Dashboard): record it. */
+async function markCapturedAtRazorpay(orderId: string, p: RazorpayPaymentState): Promise<boolean> {
+  const captured = p.amount / 100;
+  const refunded = (p.amount_refunded ?? 0) / 100;
+  const { rowCount } = await pool.query(
+    `UPDATE orders
+        SET payment_status  = $2,
+            captured_amount = $3,
+            refunded_amount = GREATEST(COALESCE(refunded_amount, 0), $4),
+            admin_notes     = ${appendNote(5)},
+            updated_at      = NOW()
+      WHERE id = $1 AND payment_status = 'authorized'`,
+    [orderId, refunded >= captured ? 'refunded' : 'paid', captured, refunded,
+     'Payment captured in the Razorpay Dashboard, not here; recorded automatically.'],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/** One pass over authorized Razorpay orders. Exported for tests. */
+export async function reconcileAuthorizedRazorpayOrders(
+  fetchPayment?: PaymentFetch,
+): Promise<{ voided: number; captured: number }> {
+  let lookup = fetchPayment;
+  if (!lookup) {
+    const rzp = getRazorpay();
+    if (!rzp) return { voided: 0, captured: 0 };
+    lookup = async (id) => (await rzp.payments.fetch(id)) as unknown as RazorpayPaymentState;
+  }
+
+  const { rows } = await pool.query<{ id: string; order_number: string; razorpay_payment_id: string }>(
+    `SELECT id, order_number, razorpay_payment_id
+       FROM orders
+      WHERE payment_method      = 'razorpay'
+        AND payment_status      = 'authorized'
+        AND razorpay_payment_id IS NOT NULL
+      ORDER BY created_at
+      LIMIT 100`,
+  );
+
+  let voided = 0;
+  let captured = 0;
+  for (const o of rows) {
+    try {
+      const p = await lookup(o.razorpay_payment_id);
+      if (p.captured || p.status === 'captured') {
+        if (await markCapturedAtRazorpay(o.id, p)) captured++;
+      } else if (p.status === 'refunded' || p.status === 'failed') {
+        const note = p.status === 'refunded'
+          ? 'Auto-cancelled: the payment was not captured in time, so Razorpay refunded it to the customer.'
+          : 'Auto-cancelled: Razorpay reports the payment as failed.';
+        if (await voidUncapturedOrder(o.id, note)) voided++;
+      }
+    } catch (err) {
+      console.error(`[reconciler] ${o.order_number}: authorized check failed:`, err);
+    }
+  }
+  return { voided, captured };
+}
+
 let timer: NodeJS.Timeout | null = null;
 
 export function startPaymentReconciler(): void {
@@ -278,7 +379,12 @@ export function startPaymentReconciler(): void {
       .then(r => {
         if (r.authorized || r.expired) console.log(`[reconciler] authorized=${r.authorized} expired=${r.expired}`);
       })
-      .catch(err => console.error('[reconciler] pass failed:', err));
+      .catch(err => console.error('[reconciler] pass failed:', err))
+      .then(() => reconcileAuthorizedRazorpayOrders())
+      .then(r => {
+        if (r && (r.voided || r.captured)) console.log(`[reconciler] voided=${r.voided} captured=${r.captured}`);
+      })
+      .catch(err => console.error('[reconciler] authorized pass failed:', err));
   };
   // First pass shortly after boot, then every INTERVAL_MS.
   setTimeout(run, 30_000).unref();
