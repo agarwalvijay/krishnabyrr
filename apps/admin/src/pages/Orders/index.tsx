@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import AdminLayout from '../../components/Layout/AdminLayout';
 import { api, imageUrl } from '../../lib/api';
+import { WaMessageList } from '../../components/WhatsAppMessages';
 import { useDebounce } from '../../lib/hooks';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -487,26 +488,6 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
                   order.shipping_address?.phone,
                 ].filter(Boolean).join('\n').split('\n').map((line, i) => <div key={i}>{line}</div>)}
               </div>
-              {order.whatsapp_status && (
-                <div className="mt-2 text-xs flex items-center gap-2">
-                  <span className="text-kb-muted">WhatsApp:</span>
-                  <span
-                    className={
-                      order.whatsapp_status === 'failed'  ? 'text-red-700 font-medium' :
-                      order.whatsapp_status === 'read'    ? 'text-emerald-700' :
-                      order.whatsapp_status === 'delivered' ? 'text-emerald-600' :
-                      'text-kb-muted'
-                    }
-                  >
-                    {order.whatsapp_status}
-                    {order.whatsapp_last_template ? ` · ${order.whatsapp_last_template}` : ''}
-                    {order.whatsapp_status_at ? ` · ${new Date(order.whatsapp_status_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}
-                  </span>
-                  {order.whatsapp_status === 'failed' && order.whatsapp_error_msg && (
-                    <span className="text-red-700" title={order.whatsapp_error_msg}>· bounce reason</span>
-                  )}
-                </div>
-              )}
             </section>
 
             </div>
@@ -1046,6 +1027,12 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
                 )}
               </section>
             )}
+            {/* WhatsApp: what the customer (and you) were sent about this order */}
+            <section>
+              <h3 className="text-sm font-semibold text-kb-charcoal mb-1">WhatsApp messages</h3>
+              <WaMessageList filter={{ order_number: order.order_number }} empty="No WhatsApp messages about this order." />
+            </section>
+
             {/* Payment IDs — for cross-referencing the gateway dashboard */}
             {(order.razorpay_payment_id || order.razorpay_order_id || order.phonepe_transaction_id || order.phonepe_payment_id) && (
               <section>

@@ -208,12 +208,15 @@ async function sendTemplate(
 
   const to = toE164India(phone);
 
-  // Log intent before attempting send
+  // Log intent before attempting send, with the body's values so the admin
+  // can show the wording. Button values are left out: they are sign-in and
+  // claim links, which anyone holding them could use.
+  const bodyParams = components.filter((c) => c.type === 'body').flatMap((c) => c.parameters.map((p) => p.text));
   const { rows: [logRow] } = await pool.query<{ id: string }>(
-    `INSERT INTO whatsapp_notifications (phone, template_name, status, metadata)
-     VALUES ($1, $2, 'queued', $3)
+    `INSERT INTO whatsapp_notifications (phone, template_name, status, metadata, body_params)
+     VALUES ($1, $2, 'queued', $3, $4)
      RETURNING id`,
-    [to, templateName, metadata ? JSON.stringify(metadata) : null],
+    [to, templateName, metadata ? JSON.stringify(metadata) : null, JSON.stringify(bodyParams)],
   );
   const logId = logRow?.id;
 

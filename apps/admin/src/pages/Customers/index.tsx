@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import AdminLayout from '../../components/Layout/AdminLayout';
 import { api } from '../../lib/api';
 import { useDebounce } from '../../lib/hooks';
+import { WaMessageList } from '../../components/WhatsAppMessages';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -414,6 +415,12 @@ function CustomerSlideOver({ customerId, onClose }: { customerId: string; onClos
                   </div>
                 )}
               </div>
+            </section>
+
+            {/* WhatsApp messages: to the account's phone, or about its orders */}
+            <section>
+              <h3 className="text-sm font-semibold text-kb-charcoal mb-1">WhatsApp messages</h3>
+              <WaMessageList filter={{ customer_id: customerId }} />
             </section>
 
             {/* Order history */}

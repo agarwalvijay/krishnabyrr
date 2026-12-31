@@ -16,6 +16,7 @@ import adminCustomersRouter from './customers';
 import adminDashboardRouter from './dashboard';
 import adminBadgesRouter from './badges';
 import adminWhatsappRouter from './whatsapp';
+import adminWhatsappMessagesRouter from './whatsapp-messages';
 import adminPhotoCalibrationRouter from './photo-calibration';
 
 const router = Router();
@@ -40,6 +41,8 @@ router.use('/photo-calibration', requireAuth, requireRole('catalog_manager'), ad
 router.use('/orders',    requireAuth, requireRole('order_manager'), adminOrdersRouter);
 router.use('/customers', requireAuth, requireRole('order_manager'), adminCustomersRouter);
 router.use('/coupons',   requireAuth, requireRole('order_manager'), adminCouponsRouter);
+// What was sent to customers on WhatsApp: customer data, so the order team's.
+router.use('/whatsapp-messages', requireAuth, requireRole('order_manager'), adminWhatsappMessagesRouter);
 
 // Cross-cutting endpoints — read-only or shared utilities
 router.use('/dashboard',        requireAuth, adminDashboardRouter);
