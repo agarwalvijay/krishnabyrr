@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../../lib/api';
-import { PromoFieldsEditor, StatusChip, inputCls, promoStatus, useCoupons, type PromoFieldValues } from './PromoFields';
+import { PromoFieldsEditor, StatusChip, inputCls, promoStatus, useCoupons, type CouponOption, type PromoFieldValues } from './PromoFields';
+import { FieldGroup, ScaledFrame, ShopHeader, ThreePane, WideEditor, type Device } from './WideEditor';
 
 // The strip above the menu on every page of the shop: short messages that
 // take turns, each optionally with a link, an offer and dates.
@@ -88,10 +89,12 @@ function BarEditor({ bar, onClose }: { bar: Bar; onClose: () => void }) {
     ...bar,
     messages: bar.messages.length ? bar.messages.map((m) => ({ ...m, id: m.id || newId() })) : [{ id: newId(), text: '' }],
   }));
-  const [open, setOpen] = useState<string | null>(draft.messages.length === 1 ? draft.messages[0].id : null);
+  const [selected, setSelected] = useState<string>(draft.messages[0].id);
   const [saving, setSaving] = useState(false);
+  const initial = useRef(JSON.stringify(draft));
 
-  const setMsg = (id: string, next: Message) => setDraft((d) => ({ ...d, messages: d.messages.map((m) => (m.id === id ? next : m)) }));
+  const current = draft.messages.find((m) => m.id === selected) ?? draft.messages[0];
+  const setMsg = (next: Message) => setDraft((d) => ({ ...d, messages: d.messages.map((m) => (m.id === next.id ? next : m)) }));
   const move = (i: number, dir: number) => setDraft((d) => {
     const j = i + dir;
     if (j < 0 || j >= d.messages.length) return d;
@@ -99,7 +102,18 @@ function BarEditor({ bar, onClose }: { bar: Bar; onClose: () => void }) {
     [ms[i], ms[j]] = [ms[j], ms[i]];
     return { ...d, messages: ms };
   });
+  const remove = (id: string) => setDraft((d) => {
+    const ms = d.messages.filter((x) => x.id !== id);
+    const next = ms.length ? ms : [{ id: newId(), text: '' }];
+    if (id === selected) setSelected(next[0].id);
+    return { ...d, messages: next };
+  });
+  const add = () => { const n = { id: newId(), text: '' }; setDraft((d) => ({ ...d, messages: [...d.messages, n] })); setSelected(n.id); };
 
+  const close = () => {
+    if (JSON.stringify(draft) !== initial.current && !confirm('Discard your changes to the announcement bar?')) return;
+    onClose();
+  };
   const save = async () => {
     setSaving(true);
     try {
@@ -115,101 +129,140 @@ function BarEditor({ bar, onClose }: { bar: Bar; onClose: () => void }) {
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-40 flex justify-end">
-      <div className="absolute inset-0 bg-black/30" onClick={onClose} />
-      <div className="relative z-50 w-full max-w-md bg-white shadow-xl flex flex-col overflow-y-auto">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 sticky top-0 bg-white z-10">
-          <h2 className="font-semibold text-kb-charcoal text-base">Announcement bar</h2>
-          <button onClick={onClose} className="p-2 rounded-md hover:bg-gray-50 text-kb-muted" aria-label="Close">✕</button>
+  const list = (
+    <div>
+      <p className="text-xs font-semibold text-kb-charcoal mb-1">Messages</p>
+      <p className="text-[11px] text-kb-muted mb-3 leading-snug">They take turns in this order, every {draft.rotate_seconds ?? 5} seconds.</p>
+      <div className="space-y-2">
+        {draft.messages.map((m, i) => (
+          <div key={m.id} onClick={() => setSelected(m.id)}
+            className={`rounded-lg border p-2 cursor-pointer bg-white ${m.id === current.id ? 'border-kb-teal shadow-sm' : 'border-gray-200 hover:border-gray-300'}`}>
+            <p className="text-xs text-kb-charcoal truncate">{m.text || <em className="text-kb-muted">New message</em>}</p>
+            <div className="mt-1 flex items-center gap-1.5">
+              <StatusChip status={promoStatus(m, coupons)} />
+              {m.coupon_code && <span className="text-[10px] text-kb-teal font-semibold">{m.coupon_code}</span>}
+            </div>
+            <div className="flex items-center justify-end gap-2 mt-1 text-[11px]">
+              <button type="button" onClick={(e) => { e.stopPropagation(); move(i, -1); }} disabled={i === 0} className="text-kb-muted disabled:opacity-30" title="Move up">↑</button>
+              <button type="button" onClick={(e) => { e.stopPropagation(); move(i, 1); }} disabled={i === draft.messages.length - 1} className="text-kb-muted disabled:opacity-30" title="Move down">↓</button>
+              <button type="button" onClick={(e) => { e.stopPropagation(); remove(m.id); }} className="text-kb-error hover:underline">Remove</button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {draft.messages.length < 5 && (
+        <button type="button" onClick={add} className="mt-3 w-full py-2 text-xs rounded-lg border border-dashed border-gray-300 text-kb-teal hover:border-kb-teal bg-white">
+          + Add message
+        </button>
+      )}
+    </div>
+  );
+
+  const fields = (
+    <div key={current.id}>
+      <FieldGroup title="Message">
+        <div>
+          <label className="block text-xs text-kb-muted mb-1">Text *</label>
+          <input value={current.text} maxLength={120} onChange={(e) => setMsg({ ...current, text: e.target.value })} className={inputCls}
+            placeholder="Free shipping on orders over ₹2,999" />
+          <p className={`text-[11px] mt-1 ${current.text.length > 45 ? 'text-amber-700' : 'text-kb-muted'}`}>
+            {current.text.length} characters{current.text.length > 45 ? ': takes two lines on a phone' : ' · fits one line on a phone up to about 45'}
+          </p>
         </div>
-
-        <div className="flex-1 px-5 py-5 space-y-5">
-          {/* Preview */}
-          <div className="rounded-md px-3 py-2 text-xs text-center" style={{ background: draft.bg_color, color: draft.text_color }}>
-            {draft.messages.find((m) => m.text.trim())?.text || 'Your message here'}
+        <div>
+          <label className="block text-xs text-kb-muted mb-1">Link (optional)</label>
+          <input value={current.link ?? ''} onChange={(e) => setMsg({ ...current, link: e.target.value || null })} className={inputCls}
+            placeholder="/shop?on_sale=true" />
+        </div>
+      </FieldGroup>
+      <FieldGroup title="Offer & dates">
+        <PromoFieldsEditor value={current} onChange={(v) => setMsg({ ...current, ...v })} coupons={coupons} />
+      </FieldGroup>
+      <FieldGroup title="The whole bar">
+        <label className="flex items-center gap-2 text-sm text-kb-charcoal">
+          <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />
+          Show the bar on the shop
+        </label>
+        <div>
+          <label className="block text-xs text-kb-muted mb-1.5">Colour</label>
+          <div className="flex flex-wrap gap-1.5">
+            {COLORS.map((c) => (
+              <button key={c} type="button" onClick={() => setDraft({ ...draft, bg_color: c })}
+                className={`w-7 h-7 rounded-full border-2 ${draft.bg_color === c ? 'border-kb-gold scale-110' : 'border-transparent'}`}
+                style={{ background: c }} aria-label={c} />
+            ))}
           </div>
+        </div>
+        <label className="flex items-center gap-1.5 text-xs text-kb-muted">
+          Next message every
+          <input type="number" min={3} max={30} value={draft.rotate_seconds ?? 5}
+            onChange={(e) => setDraft({ ...draft, rotate_seconds: Math.min(30, Math.max(3, Number(e.target.value) || 5)) })}
+            className="w-14 border border-gray-200 rounded px-2 py-0.5 text-sm" /> seconds
+        </label>
+      </FieldGroup>
+    </div>
+  );
 
-          <label className="flex items-center gap-2 text-sm text-kb-charcoal">
-            <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />
-            Show the bar on the shop
-          </label>
+  const preview = (
+    <div className="space-y-5">
+      {(['desktop', 'phone'] as Device[]).map((d) => (
+        <div key={d}>
+          <p className="text-xs font-semibold text-kb-charcoal mb-2">{d === 'desktop' ? 'Computer' : 'Phone'}</p>
+          <ScaledFrame device={d}>
+            <BarPreview bar={draft} message={current} device={d} coupons={coupons} />
+            <ShopHeader device={d} />
+            <div className="h-40 bg-[#e9e4da]" />
+          </ScaledFrame>
+        </div>
+      ))}
+      {!draft.enabled && <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">The bar is off: tick "Show the bar on the shop" to put it on the site.</p>}
+    </div>
+  );
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs text-kb-muted mb-1.5">Colour</label>
-              <div className="flex flex-wrap gap-1.5">
-                {COLORS.map((c) => (
-                  <button key={c} type="button" onClick={() => setDraft({ ...draft, bg_color: c })}
-                    className={`w-6 h-6 rounded-full border-2 ${draft.bg_color === c ? 'border-kb-gold scale-110' : 'border-transparent'}`}
-                    style={{ background: c }} aria-label={c} />
-                ))}
-              </div>
-            </div>
-            <div>
-              <label className="block text-xs text-kb-muted mb-1.5">Change every</label>
-              <div className="flex items-center gap-1.5 text-xs text-kb-muted">
-                <input type="number" min={3} max={30} value={draft.rotate_seconds ?? 5}
-                  onChange={(e) => setDraft({ ...draft, rotate_seconds: Math.min(30, Math.max(3, Number(e.target.value) || 5)) })}
-                  className="w-16 border border-gray-200 rounded px-2 py-1 text-sm" /> seconds
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <label className="text-sm font-semibold text-kb-charcoal">Messages</label>
-            <p className="text-[11px] text-kb-muted mb-2">Keep each short: one line on a phone is about 45 characters.</p>
-            <div className="space-y-2">
-              {draft.messages.map((m, i) => (
-                <div key={m.id} className="border border-gray-200 rounded-lg">
-                  <div className="flex items-center gap-2 px-3 py-2">
-                    <div className="flex flex-col">
-                      <button type="button" onClick={() => move(i, -1)} disabled={i === 0} className="text-[10px] leading-none px-1 text-kb-muted disabled:opacity-30">▲</button>
-                      <button type="button" onClick={() => move(i, 1)} disabled={i === draft.messages.length - 1} className="text-[10px] leading-none px-1 text-kb-muted disabled:opacity-30">▼</button>
-                    </div>
-                    <button type="button" onClick={() => setOpen(open === m.id ? null : m.id)} className="flex-1 min-w-0 text-left">
-                      <span className="block text-sm text-kb-charcoal truncate">{m.text || <em className="text-kb-muted">New message</em>}</span>
-                      <span className="flex items-center gap-1.5 mt-0.5">
-                        <StatusChip status={promoStatus(m, coupons)} />
-                        {m.coupon_code && <span className="text-[11px] text-kb-teal font-medium">{m.coupon_code}</span>}
-                      </span>
-                    </button>
-                    <button type="button" onClick={() => setOpen(open === m.id ? null : m.id)} className="text-xs text-kb-teal hover:underline">{open === m.id ? 'Close' : 'Edit'}</button>
-                    <button type="button" onClick={() => setDraft((d) => ({ ...d, messages: d.messages.filter((x) => x.id !== m.id) }))} className="text-xs text-kb-error hover:underline">Remove</button>
-                  </div>
-                  {open === m.id && (
-                    <div className="border-t border-gray-100 px-3 py-3 space-y-3">
-                      <div>
-                        <label className="block text-xs text-kb-muted mb-1">Message *</label>
-                        <input value={m.text} maxLength={120} onChange={(e) => setMsg(m.id, { ...m, text: e.target.value })} className={inputCls}
-                          placeholder="Free shipping on orders over ₹2,999" />
-                        <p className={`text-[11px] mt-1 ${m.text.length > 45 ? 'text-amber-700' : 'text-kb-muted'}`}>{m.text.length} characters{m.text.length > 45 ? ': may take two lines on a phone' : ''}</p>
-                      </div>
-                      <div>
-                        <label className="block text-xs text-kb-muted mb-1">Link (optional)</label>
-                        <input value={m.link ?? ''} onChange={(e) => setMsg(m.id, { ...m, link: e.target.value || null })} className={inputCls}
-                          placeholder="/shop?on_sale=true" />
-                      </div>
-                      <PromoFieldsEditor value={m} onChange={(v) => setMsg(m.id, { ...m, ...v })} coupons={coupons} />
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-            {draft.messages.length < 5 && (
-              <button type="button" onClick={() => { const n = { id: newId(), text: '' }; setDraft((d) => ({ ...d, messages: [...d.messages, n] })); setOpen(n.id); }}
-                className="mt-2 w-full py-2 text-sm rounded-lg border border-dashed border-gray-300 text-kb-teal hover:border-kb-teal">
-                + Add message
-              </button>
-            )}
-          </div>
-
+  return (
+    <WideEditor
+      title="Announcement bar"
+      subtitle="Above the menu on every page of the shop."
+      onClose={close}
+      footer={(
+        <>
+          <button type="button" onClick={close} className="px-4 py-2 text-sm rounded-lg border border-gray-200 text-kb-muted hover:border-gray-300">Cancel</button>
           <button type="button" onClick={save} disabled={saving}
-            className="w-full px-4 py-2.5 bg-kb-teal text-white text-sm font-medium rounded-lg hover:opacity-90 disabled:opacity-50">
+            className="px-5 py-2 bg-kb-teal text-white text-sm font-medium rounded-lg hover:opacity-90 disabled:opacity-50">
             {saving ? 'Saving…' : 'Save'}
           </button>
-        </div>
+        </>
+      )}
+    >
+      <ThreePane list={list} fields={fields} preview={preview} />
+    </WideEditor>
+  );
+}
+
+/** The bar as the shop draws it (AnnouncementBar on the storefront). */
+function BarPreview({ bar, message, device, coupons }: { bar: Bar; message: Message; device: Device; coupons: CouponOption[] | undefined }) {
+  const phone = device === 'phone';
+  const fg = bar.text_color || '#ffffff';
+  const coupon = coupons?.find((c) => c.code.toUpperCase() === (message.coupon_code ?? '').toUpperCase());
+  const code = message.coupon_code ? (coupon?.code ?? message.coupon_code) : null;
+  const many = bar.messages.filter((m) => m.text.trim()).length > 1;
+  const small = phone ? 'text-[11px]' : 'text-xs';
+  return (
+    <div className={`relative ${phone ? 'text-xs' : 'text-sm'}`} style={{ background: bar.bg_color || '#1A6B6B', color: fg }}>
+      <div className={`py-2 min-h-[36px] flex items-center justify-center gap-x-3 gap-y-1 flex-wrap text-center ${many ? 'pl-8 pr-16' : 'px-9'}`}>
+        <span className={`font-medium ${message.link ? 'underline-offset-2' : ''}`}>{message.text || 'Your message here'}</span>
+        {code && !message.link && (
+          <span className={`px-2 py-0.5 rounded-full border font-semibold tracking-wide ${small}`} style={{ borderColor: fg }}>Use code {code}</span>
+        )}
+        {code && message.link && <span className={`opacity-80 ${small}`}>Code {code} applies at checkout</span>}
       </div>
+      {many && (
+        <>
+          <span className="absolute left-1 top-1/2 -translate-y-1/2 px-2 py-1 opacity-70">‹</span>
+          <span className="absolute right-8 top-1/2 -translate-y-1/2 px-2 py-1 opacity-70">›</span>
+        </>
+      )}
+      <span className="absolute right-1 top-1/2 -translate-y-1/2 px-2 py-1 opacity-70">×</span>
     </div>
   );
 }

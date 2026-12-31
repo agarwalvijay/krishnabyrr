@@ -4,7 +4,7 @@ import toast from 'react-hot-toast';
 import AdminLayout from '../../components/Layout/AdminLayout';
 import { api, imageUrl } from '../../lib/api';
 import ProductSectionForm, { type ProductSectionPayload } from './ProductSectionForm';
-import BannerSlidesForm, { slidesOf, HEIGHT_OPTIONS, type BannerPayload } from './BannerSlidesForm';
+import BannerEditor, { slidesOf, HEIGHT_OPTIONS, type BannerPayload } from './BannerSlidesForm';
 import AnnouncementBarCard from './AnnouncementBarCard';
 import { FabricTilesForm, OccasionTilesForm, type FabricTilesPayload, type OccasionTilesPayload } from './TileSectionForms';
 
@@ -66,7 +66,7 @@ function BlockSlideOver({
   const queryClient = useQueryClient();
   const isNew = !block || !('id' in block);
   const existingBlock = isNew ? null : (block as HomepageBlock);
-  const [blockType, setBlockType] = useState<BlockType>(block?.type ?? 'banner');
+  const [blockType, setBlockType] = useState<BlockType | null>(block?.type ?? null);
   const [isSaving, setIsSaving] = useState(false);
 
   // FIX 7: Pre-load all dropdown data in parallel, staleTime 5 min
@@ -158,6 +158,24 @@ function BlockSlideOver({
 
   const existingPayload = existingBlock?.payload ?? {};
 
+  // Banners have slides, fields and a preview: they get the large editor.
+  if (blockType === 'banner') {
+    const blocks = queryClient.getQueryData<{ data: HomepageBlock[] }>(['admin-homepage-blocks'])?.data ?? [];
+    const firstOnPage = existingBlock ? blocks[0]?.id === existingBlock.id : blocks.length === 0;
+    return (
+      <BannerEditor
+        title={isNew ? 'New banner' : 'Edit banner'}
+        defaultValues={existingPayload as BannerPayload}
+        onSave={handleBannerSave}
+        isSaving={isSaving}
+        onClose={onClose}
+        collections={collections}
+        categories={categories}
+        firstOnPage={firstOnPage}
+      />
+    );
+  }
+
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
       <div className="absolute inset-0 bg-black/30" onClick={onClose} />
@@ -203,19 +221,13 @@ function BlockSlideOver({
           )}
 
           {/* Single spinner while all form data loads */}
-          {isLoadingFormData ? (
+          {blockType === null ? (
+            <p className="text-sm text-kb-muted">Choose what to add.</p>
+          ) : isLoadingFormData ? (
             <div className="flex flex-col items-center justify-center py-12 gap-3">
               <div className="w-8 h-8 border-4 border-kb-teal border-t-transparent rounded-full animate-spin" />
               <p className="text-xs text-kb-muted">Loading form data…</p>
             </div>
-          ) : blockType === 'banner' ? (
-            <BannerSlidesForm
-              defaultValues={existingPayload as BannerPayload}
-              onSave={handleBannerSave}
-              isSaving={isSaving}
-              collections={collections}
-              categories={categories}
-            />
           ) : blockType === 'fabric_tiles' ? (
             <FabricTilesForm
               defaultValues={existingPayload as Partial<FabricTilesPayload>}

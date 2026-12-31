@@ -2,6 +2,15 @@
 @tailwind components;
 @tailwind utilities;
 
+/* The shop's heading font (SIL Open Font License), for previews of shop sections. */
+@font-face {
+  font-family: 'KB Display';
+  src: url('./assets/fonts/cormorant-garamond-latin.woff2') format('woff2');
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --kb-teal:       #1A6B6B;
   --kb-blue:       #1E3F8B;
