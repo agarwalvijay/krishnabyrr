@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import pool from '../db/client';
 import { getRedisClient } from '../redis';
-import { bannerSlides, livePromos, type AnnouncementBar } from '../services/promotions';
+import { bannerSlides, cleanBarStyle, livePromos, type AnnouncementBar } from '../services/promotions';
 
 const router = Router();
 const CACHE_KEY = 'homepage:blocks';
@@ -74,7 +74,8 @@ router.get('/announcement', async (_req, res, next) => {
     const messages = await livePromos(bar.messages.filter((m) => m?.text?.trim()));
     res.json({
       data: messages.length
-        ? { rotate_seconds: bar.rotate_seconds ?? 5, bg_color: bar.bg_color ?? null, text_color: bar.text_color ?? null, messages }
+        ? { rotate_seconds: bar.rotate_seconds ?? 5, bg_color: bar.bg_color ?? null, text_color: bar.text_color ?? null,
+            style: cleanBarStyle(bar.style), messages }
         : null,
     });
   } catch (err) {

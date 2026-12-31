@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
-import { savePromo, stillLive, withPromo, type AnnouncementData } from '@/lib/promo';
+import { barLook, savePromo, stillLive, withPromo, type AnnouncementData } from '@/lib/promo';
 import Countdown from './Countdown';
 
 const CLOSED_KEY = 'kb_bar_closed';
@@ -49,18 +49,26 @@ export default function AnnouncementBar({ data }: { data: AnnouncementData | nul
   const fg = data.text_color || '#ffffff';
   const step = (d: number) => setIndex((i) => (i + d + messages.length) % messages.length);
 
-  const text = <span className="font-medium">{m.text}</span>;
+  const look = barLook(data.style);
+  const text = (
+    <span className={`${look.style.font === 'display' ? 'font-display' : ''} ${look.style.bold ? 'font-semibold' : 'font-normal'} ${look.style.italic ? 'italic' : ''}`}>
+      {m.text}
+    </span>
+  );
 
   return (
     <div
-      className="relative text-xs sm:text-sm"
-      style={{ background: data.bg_color || 'var(--kb-teal)', color: fg }}
+      className="relative text-[length:var(--bar-fs-phone)] sm:text-[length:var(--bar-fs)]"
+      style={{
+        background: data.bg_color || 'var(--kb-teal)', color: fg,
+        ['--bar-fs-phone' as string]: `${look.phonePx}px`, ['--bar-fs' as string]: `${look.computerPx}px`,
+      }}
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       aria-label="Announcements"
       role="region"
     >
-      <div className={`max-w-7xl mx-auto py-2 min-h-[36px] flex items-center justify-center gap-x-3 gap-y-1 flex-wrap text-center ${messages.length > 1 ? 'pl-8 pr-16' : 'px-9'}`}>
+      <div style={{ minHeight: look.heightPx }} className={`max-w-7xl mx-auto py-1.5 flex items-center justify-center gap-x-3 gap-y-1 flex-wrap text-center ${messages.length > 1 ? 'pl-8 pr-16' : 'px-9'}`}>
         {m.link ? (
           <Link href={withPromo(m.link, code)} className="underline-offset-2 hover:underline">{text}</Link>
         ) : text}

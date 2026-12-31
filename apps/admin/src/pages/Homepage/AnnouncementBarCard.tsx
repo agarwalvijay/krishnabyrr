@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../../lib/api';
 import { PromoFieldsEditor, StatusChip, inputCls, promoStatus, useCoupons, type CouponOption, type PromoFieldValues } from './PromoFields';
-import { FieldGroup, ScaledFrame, ShopHeader, ThreePane, WideEditor, type Device } from './WideEditor';
+import { FieldGroup, ScaledFrame, ShopHeader, ThreePane, WideEditor, displayFont, type Device } from './WideEditor';
 
 // The strip above the menu on every page of the shop: short messages that
 // take turns, each optionally with a link, an offer and dates.
@@ -14,12 +14,57 @@ interface Message extends PromoFieldValues {
   link?: string | null;
 }
 
+/** How the bar's text looks. A copy of the shop's (apps/web/lib/promo.ts): change both. */
+interface BarStyle {
+  font:   'sans' | 'display';
+  size:   'small' | 'medium' | 'large';
+  bold:   boolean;
+  italic: boolean;
+  height: 'slim' | 'regular' | 'tall';
+}
+const BAR_STYLE_DEFAULT: BarStyle = { font: 'sans', size: 'medium', bold: true, italic: false, height: 'regular' };
+
+/** Text size in px on a phone and on a computer; the elegant font reads small, so it gets 2px more. */
+const BAR_SIZES   = { small: [12, 13], medium: [13, 15], large: [15, 17] } as const;
+/** Lowest height of the bar in px. */
+const BAR_HEIGHTS = { slim: 36, regular: 44, tall: 54 } as const;
+
+/** Text size (phone, computer) and height of the bar, in px, for a style. */
+function barLook(style: Partial<BarStyle> | null | undefined) {
+  const s = { ...BAR_STYLE_DEFAULT, ...(style ?? {}) };
+  const extra = s.font === 'display' ? 2 : 0;
+  const [phone, computer] = BAR_SIZES[s.size] ?? BAR_SIZES.medium;
+  return {
+    style: s,
+    phonePx:    phone + extra,
+    computerPx: computer + extra,
+    heightPx:   BAR_HEIGHTS[s.height] ?? BAR_HEIGHTS.regular,
+  };
+}
+
 interface Bar {
   enabled: boolean;
   rotate_seconds?: number;
   bg_color?: string;
   text_color?: string;
+  style?: Partial<BarStyle>;
   messages: Message[];
+}
+
+function Choice<T extends string>({ label, value, options, onChange }: {
+  label: string; value: T; options: Array<[T, string]>; onChange: (v: T) => void;
+}) {
+  return (
+    <div>
+      <p className="block text-xs text-kb-muted mb-1.5">{label}</p>
+      <div className="inline-flex rounded-lg border border-gray-200 bg-white p-0.5">
+        {options.map(([v, l]) => (
+          <button key={v} type="button" onClick={() => onChange(v)} aria-pressed={value === v}
+            className={`px-3 py-1 text-xs rounded-md ${value === v ? 'bg-kb-teal text-white' : 'text-kb-charcoal hover:bg-gray-50'}`}>{l}</button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 const EMPTY: Bar = { enabled: false, rotate_seconds: 5, bg_color: '#1A6B6B', text_color: '#ffffff', messages: [] };
@@ -94,6 +139,8 @@ function BarEditor({ bar, onClose }: { bar: Bar; onClose: () => void }) {
   const initial = useRef(JSON.stringify(draft));
 
   const current = draft.messages.find((m) => m.id === selected) ?? draft.messages[0];
+  const look = barLook(draft.style);
+  const setStyle = (next: Partial<BarStyle>) => setDraft((d) => ({ ...d, style: { ...barLook(d.style).style, ...next } }));
   const setMsg = (next: Message) => setDraft((d) => ({ ...d, messages: d.messages.map((m) => (m.id === next.id ? next : m)) }));
   const move = (i: number, dir: number) => setDraft((d) => {
     const j = i + dir;
@@ -178,6 +225,24 @@ function BarEditor({ bar, onClose }: { bar: Bar; onClose: () => void }) {
       <FieldGroup title="Offer & dates">
         <PromoFieldsEditor value={current} onChange={(v) => setMsg({ ...current, ...v })} coupons={coupons} />
       </FieldGroup>
+      <FieldGroup title="Text and size">
+        <Choice label="Font" value={look.style.font} onChange={(font) => setStyle({ font })}
+          options={[['sans', 'Clean'], ['display', 'Elegant']]} />
+        <Choice label="Text size" value={look.style.size} onChange={(size) => setStyle({ size })}
+          options={[['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']]} />
+        <div>
+          <p className="block text-xs text-kb-muted mb-1.5">Style</p>
+          <div className="flex gap-1.5">
+            <button type="button" aria-pressed={look.style.bold} onClick={() => setStyle({ bold: !look.style.bold })}
+              className={`w-9 h-8 rounded-md border text-sm font-bold ${look.style.bold ? 'bg-kb-teal text-white border-kb-teal' : 'bg-white border-gray-200 text-kb-charcoal'}`}>B</button>
+            <button type="button" aria-pressed={look.style.italic} onClick={() => setStyle({ italic: !look.style.italic })}
+              className={`w-9 h-8 rounded-md border text-sm italic font-serif ${look.style.italic ? 'bg-kb-teal text-white border-kb-teal' : 'bg-white border-gray-200 text-kb-charcoal'}`}>I</button>
+            <span className="text-[11px] text-kb-muted self-center ml-1">{look.style.bold || look.style.italic ? [look.style.bold && 'Bold', look.style.italic && 'Italic'].filter(Boolean).join(' and ') : 'Normal'}</span>
+          </div>
+        </div>
+        <Choice label="Bar height" value={look.style.height} onChange={(height) => setStyle({ height })}
+          options={[['slim', 'Slim'], ['regular', 'Regular'], ['tall', 'Tall']]} />
+      </FieldGroup>
       <FieldGroup title="The whole bar">
         <label className="flex items-center gap-2 text-sm text-kb-charcoal">
           <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />
@@ -247,10 +312,12 @@ function BarPreview({ bar, message, device, coupons }: { bar: Bar; message: Mess
   const code = message.coupon_code ? (coupon?.code ?? message.coupon_code) : null;
   const many = bar.messages.filter((m) => m.text.trim()).length > 1;
   const small = phone ? 'text-[11px]' : 'text-xs';
+  const look = barLook(bar.style);
   return (
-    <div className={`relative ${phone ? 'text-xs' : 'text-sm'}`} style={{ background: bar.bg_color || '#1A6B6B', color: fg }}>
-      <div className={`py-2 min-h-[36px] flex items-center justify-center gap-x-3 gap-y-1 flex-wrap text-center ${many ? 'pl-8 pr-16' : 'px-9'}`}>
-        <span className={`font-medium ${message.link ? 'underline-offset-2' : ''}`}>{message.text || 'Your message here'}</span>
+    <div className="relative" style={{ background: bar.bg_color || '#1A6B6B', color: fg, fontSize: phone ? look.phonePx : look.computerPx }}>
+      <div style={{ minHeight: look.heightPx }} className={`py-1.5 flex items-center justify-center gap-x-3 gap-y-1 flex-wrap text-center ${many ? 'pl-8 pr-16' : 'px-9'}`}>
+        <span className={`${look.style.bold ? 'font-semibold' : 'font-normal'} ${look.style.italic ? 'italic' : ''}`}
+          style={look.style.font === 'display' ? displayFont : undefined}>{message.text || 'Your message here'}</span>
         {code && !message.link && (
           <span className={`px-2 py-0.5 rounded-full border font-semibold tracking-wide ${small}`} style={{ borderColor: fg }}>Use code {code}</span>
         )}

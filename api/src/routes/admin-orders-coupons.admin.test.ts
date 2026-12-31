@@ -632,6 +632,12 @@ describe('Homepage promotions', () => {
     expect(on.bg_color).toBe('#1A6B6B');
     expect(on.messages.map((m: { id: string }) => m.id)).toEqual(['a', 'b']);
     expect(on.messages[1].coupon.code).toBe('PROMOLIVE');
+    expect(on.style).toEqual({ font: 'sans', size: 'medium', bold: true, italic: false, height: 'regular' }); // none saved
+
+    await request(app).put('/api/admin/settings').set(admin())
+      .send({ announcement_bar: { ...bar, style: { font: 'display', size: 'huge', bold: false, italic: true, height: 'tall' } } });
+    expect((await request(app).get('/api/homepage/announcement')).body.data.style)
+      .toEqual({ font: 'display', size: 'medium', bold: false, italic: true, height: 'tall' }); // an unknown size falls back
 
     await request(app).put('/api/admin/settings').set(admin()).send({ announcement_bar: { ...bar, enabled: false } });
     expect((await request(app).get('/api/homepage/announcement')).body.data).toBeNull();

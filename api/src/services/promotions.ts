@@ -96,10 +96,36 @@ export interface AnnouncementMessage extends PromoFields {
   link?: string | null;
 }
 
+/** How the bar's text looks, set in Admin → Homepage → Announcement bar. */
+export interface BarStyle {
+  font:   'sans' | 'display';
+  size:   'small' | 'medium' | 'large';
+  bold:   boolean;
+  italic: boolean;
+  height: 'slim' | 'regular' | 'tall';
+}
+
+/** Saved without a style (before it could be set): medium, bold, regular height. */
+export const BAR_STYLE_DEFAULT: BarStyle = { font: 'sans', size: 'medium', bold: true, italic: false, height: 'regular' };
+
+/** A saved style with anything unknown or missing set to the default. */
+export function cleanBarStyle(raw: unknown): BarStyle {
+  const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const pick = <T extends string>(v: unknown, ok: readonly T[], d: T): T => (ok.includes(v as T) ? (v as T) : d);
+  return {
+    font:   pick(s.font, ['sans', 'display'] as const, BAR_STYLE_DEFAULT.font),
+    size:   pick(s.size, ['small', 'medium', 'large'] as const, BAR_STYLE_DEFAULT.size),
+    bold:   typeof s.bold === 'boolean' ? s.bold : BAR_STYLE_DEFAULT.bold,
+    italic: typeof s.italic === 'boolean' ? s.italic : BAR_STYLE_DEFAULT.italic,
+    height: pick(s.height, ['slim', 'regular', 'tall'] as const, BAR_STYLE_DEFAULT.height),
+  };
+}
+
 export interface AnnouncementBar {
   enabled:         boolean;
   rotate_seconds?: number;
   bg_color?:       string;
   text_color?:     string;
+  style?:          Partial<BarStyle>;
   messages:        AnnouncementMessage[];
 }

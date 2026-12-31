@@ -25,10 +25,39 @@ export interface AnnouncementMessage extends LivePromoFields {
   link?: string | null;
 }
 
+/** How the bar's text looks. The admin's preview (AnnouncementBarCard.tsx) has a copy: change both. */
+export interface BarStyle {
+  font:   'sans' | 'display';
+  size:   'small' | 'medium' | 'large';
+  bold:   boolean;
+  italic: boolean;
+  height: 'slim' | 'regular' | 'tall';
+}
+export const BAR_STYLE_DEFAULT: BarStyle = { font: 'sans', size: 'medium', bold: true, italic: false, height: 'regular' };
+
+/** Text size in px on a phone and on a computer; the elegant font reads small, so it gets 2px more. */
+const BAR_SIZES   = { small: [12, 13], medium: [13, 15], large: [15, 17] } as const;
+/** Lowest height of the bar in px. */
+const BAR_HEIGHTS = { slim: 36, regular: 44, tall: 54 } as const;
+
+/** Text size (phone, computer) and height of the bar, in px, for a style. */
+export function barLook(style: Partial<BarStyle> | null | undefined) {
+  const s = { ...BAR_STYLE_DEFAULT, ...(style ?? {}) };
+  const extra = s.font === 'display' ? 2 : 0;
+  const [phone, computer] = BAR_SIZES[s.size] ?? BAR_SIZES.medium;
+  return {
+    style: s,
+    phonePx:    phone + extra,
+    computerPx: computer + extra,
+    heightPx:   BAR_HEIGHTS[s.height] ?? BAR_HEIGHTS.regular,
+  };
+}
+
 export interface AnnouncementData {
   rotate_seconds: number;
   bg_color:       string | null;
   text_color:     string | null;
+  style?:         BarStyle;
   messages:       AnnouncementMessage[];
 }
 
