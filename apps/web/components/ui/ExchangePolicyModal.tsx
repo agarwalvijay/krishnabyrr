@@ -1,10 +1,11 @@
 'use client';
 
-import ExchangePolicyContent, { EXCHANGE_WA_URL } from './ExchangePolicyContent';
-
-const WA_URL = EXCHANGE_WA_URL;
+import ExchangePolicyContent, { FALLBACK_WA_URL } from './ExchangePolicyContent';
+import { useSiteSettings } from '@/contexts/SiteSettingsContext';
 
 export default function ExchangePolicyModal({ onClose }: { onClose: () => void }) {
+  const { exchange } = useSiteSettings();
+  const WA_URL = exchange?.whatsapp_url ?? FALLBACK_WA_URL;
   return (
     <>
       <div className="fixed inset-0 bg-black/50 z-50 backdrop-blur-sm" onClick={onClose} />
@@ -27,7 +28,7 @@ export default function ExchangePolicyModal({ onClose }: { onClose: () => void }
           {/* Body — content is the single source of truth shared with
               the /pages/exchanges page so they can't drift. */}
           <div className="overflow-y-auto px-6 py-5 space-y-4 text-sm text-kb-charcoal/80 leading-relaxed">
-            <ExchangePolicyContent />
+            <ExchangePolicyContent text={exchange} />
           </div>
 
           {/* Footer CTA */}

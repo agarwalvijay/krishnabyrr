@@ -4,6 +4,7 @@ import toast from 'react-hot-toast';
 import AdminLayout from '../../components/Layout/AdminLayout';
 import { api, imageUrl } from '../../lib/api';
 import { WaMessageList } from '../../components/WhatsAppMessages';
+import { useExchangeReasons } from '../../lib/exchangeReasons';
 import { useDebounce } from '../../lib/hooks';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -254,7 +255,8 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
   // Initiate-exchange-on-customer's-behalf state
   const [showExchangeForm, setShowExchangeForm]     = useState(false);
   const [exItemQtys, setExItemQtys]                 = useState<Record<string, number>>({});
-  const [exReason, setExReason]                     = useState('fabric_defect');
+  const exReasons = useExchangeReasons();
+  const [exReason, setExReason]                     = useState('');
   const [exCustomerNotes, setExCustomerNotes]       = useState('');
   const [exAdminNotes, setExAdminNotes]             = useState('');
 
@@ -961,13 +963,12 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
                     <div>
                       <label className="block text-xs text-kb-muted mb-1">Reason</label>
                       <select
-                        value={exReason}
+                        value={exReason || exReasons[0]?.value}
                         onChange={(e) => setExReason(e.target.value)}
                         className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-amber-300 focus:border-amber-400 outline-none"
                       >
-                        <option value="fabric_defect">Fabric defect</option>
-                        <option value="different_from_description">Different from description</option>
-                        <option value="other">Other</option>
+                        {[...exReasons, ...(exReasons.some((r) => r.value === 'other') ? [] : [{ value: 'other', label: 'Other' }])]
+                          .map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
                       </select>
                     </div>
 
@@ -1006,7 +1007,7 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
                           }
                           initiateExchangeMutation.mutate({
                             items,
-                            reason: exReason,
+                            reason: exReason || exReasons[0]?.value,
                             customer_notes: exCustomerNotes.trim() || undefined,
                             admin_notes:    exAdminNotes.trim() || undefined,
                           });

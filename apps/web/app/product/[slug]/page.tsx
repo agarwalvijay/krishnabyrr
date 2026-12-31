@@ -1,6 +1,7 @@
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { RichInline } from '@/components/ui/RichText';
 import { serverFetch, serverFetchList, imageUrl, getStockStatus, lowStockAt, formatINR, discountPct, type ProductDetail, type ProductListItem, type PublicSettings } from '@/lib/api';
 import Breadcrumb from '@/components/ui/Breadcrumb';
 import ProductCard from '@/components/ui/ProductCard';
@@ -385,8 +386,14 @@ export default async function ProductDetailPage({ params }: { params: Params }) 
                   {freeThreshold && ` Free shipping on orders above ${formatINR(freeThreshold)}.`}
                 </p>
                 <p className="mt-2">
-                  Exchange within {exchangeDays} days of delivery. Please read our full{' '}
-                  <a href="/pages/exchanges" className="text-kb-teal underline">Exchange Policy</a>.
+                  {settings.exchange_text?.product_line ? (
+                    <RichInline text={settings.exchange_text.product_line} />
+                  ) : (
+                    <>
+                      Exchange within {exchangeDays} days of delivery. Please read our full{' '}
+                      <a href="/pages/exchanges" className="text-kb-teal underline">Exchange Policy</a>.
+                    </>
+                  )}
                 </p>
               </div>
             </details>

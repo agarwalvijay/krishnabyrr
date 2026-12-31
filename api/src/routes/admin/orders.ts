@@ -6,6 +6,7 @@ import { pushToCustomer } from '../../services/push';
 import { releaseOrderHolds } from '../../services/order-release';
 import { streamInvoicePdf } from '../../services/invoice-pdf';
 import { streamShippingLabelPdf } from '../../services/shipping-label-pdf';
+import { readExchangeText } from '../../services/exchange-text';
 import {
   sendOrderShipped,
   sendOrderCancelled,
@@ -190,7 +191,9 @@ router.post('/:id/exchanges', requireAuth, async (req, res, next) => {
       return;
     }
 
-    const VALID_REASONS = ['fabric_defect', 'different_from_description', 'other'];
+    // The reasons offered now, plus "other" for the shop's own use.
+    const { reasons } = await readExchangeText();
+    const VALID_REASONS = [...new Set([...reasons.map((r) => r.value), 'other'])];
     if (!VALID_REASONS.includes(reason)) {
       res.status(400).json({
         error: { message: `reason must be one of: ${VALID_REASONS.join(', ')}`, code: 'VALIDATION_ERROR' },

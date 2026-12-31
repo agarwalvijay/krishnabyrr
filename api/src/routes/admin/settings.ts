@@ -3,6 +3,7 @@ import { refreshStorefront } from '../../services/storefront-refresh';
 import pool from '../../db/client';
 import { requireAuth } from '../../middleware/auth';
 import { invalidateRateLimitCache } from '../../services/otp';
+import { EXCHANGE_DEFAULTS, EXCHANGE_KEYS, cleanReasons, readExchangeText, whatsappLink } from '../../services/exchange-text';
 
 const RATE_LIMIT_KEYS = new Set(['otp_rate_limit_max', 'otp_rate_limit_window_minutes']);
 
@@ -19,6 +20,26 @@ router.get('/', requireAuth, async (_req, res, next) => {
       data[row.key] = row.value;
     }
     res.json({ data });
+  } catch (err) { next(err); }
+});
+
+// GET /api/admin/settings/exchange-text: the exchange wording to edit (saved
+// or original), the original wording, and what {days}, {store} and
+// {whatsapp} stand for now.
+router.get('/exchange-text', requireAuth, async (_req, res, next) => {
+  try {
+    const { rows } = await pool.query<{ key: string; value: unknown }>(
+      "SELECT key, value FROM settings WHERE key IN ('exchange_window_days', 'store_name', 'whatsapp_number')");
+    const s = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    res.json({ data: {
+      text:     await readExchangeText(),
+      defaults: EXCHANGE_DEFAULTS,
+      vars: {
+        days:     Number(s.exchange_window_days ?? 7) || 7,
+        store:    typeof s.store_name === 'string' && s.store_name ? s.store_name : "Krishna's Bliss",
+        whatsapp: whatsappLink(typeof s.whatsapp_number === 'string' ? s.whatsapp_number : '') ,
+      },
+    } });
   } catch (err) { next(err); }
 });
 
@@ -40,6 +61,14 @@ router.put('/', requireAuth, async (req, res, next) => {
     if (Object.keys(updates).length === 0) {
       res.status(400).json({ error: { message: 'No settings provided', code: 'NO_FIELDS' } });
       return;
+    }
+    if (EXCHANGE_KEYS.reasons in updates) {
+      const reasons = cleanReasons(updates[EXCHANGE_KEYS.reasons]);
+      if (!reasons) {
+        res.status(400).json({ error: { message: 'Keep at least one exchange reason', code: 'INVALID_REASONS' } });
+        return;
+      }
+      updates[EXCHANGE_KEYS.reasons] = reasons;
     }
 
     const client = await pool.connect();

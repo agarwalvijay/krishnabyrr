@@ -25,12 +25,15 @@ export default async function PolicyPage({
   slug,
   defaultTitle,
   children,
+  cms = true,
 }: {
   slug:         string;
   defaultTitle: string;
   children:     ReactNode;
+  /** false: always show the children (the page's text is kept elsewhere, such as Settings). */
+  cms?:         boolean;
 }) {
-  const page = await fetchPage(slug);
+  const page = cms ? await fetchPage(slug) : null;
 
   return (
     <main className="min-h-screen" style={{ background: 'var(--kb-cream)' }}>

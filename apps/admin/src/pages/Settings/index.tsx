@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import AdminLayout from '../../components/Layout/AdminLayout';
 import { api } from '../../lib/api';
+import ExchangeTab from './ExchangeTab';
 
 type Tab = 'store' | 'shipping' | 'exchange' | 'motion' | 'notifications' | 'payments' | 'mobile' | 'security' | 'whatsapp';
 
@@ -473,55 +474,6 @@ function MotionTab({ settings }: { settings: Record<string, unknown> }) {
           </div>
         )}
       </div>
-    </div>
-  );
-}
-
-// ── Exchange settings ─────────────────────────────────────────────────────────
-
-function ExchangeTab({ settings }: { settings: Record<string, unknown> }) {
-  const queryClient = useQueryClient();
-  const [windowDays, setWindowDays]   = useState(Number(settings.exchange_window_days ?? 7));
-  const [isActive, setIsActive]       = useState(Boolean(settings.exchange_active ?? true));
-
-  const saveMutation = useMutation({
-    mutationFn: (data: Record<string, unknown>) => api.put('/admin/settings', data),
-    onSuccess: () => {
-      toast.success('Exchange settings saved');
-      queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
-    },
-    onError: () => toast.error('Save failed'),
-  });
-
-  return (
-    <div className="space-y-5 max-w-lg">
-      <Field label="Exchange Window (days)" hint="Days from delivery within which exchange can be requested">
-        <input
-          type="number" min="1" max="30"
-          value={windowDays}
-          onChange={(e) => setWindowDays(Number(e.target.value))}
-          className={inputCls}
-        />
-      </Field>
-      <label className="flex items-center gap-3 cursor-pointer">
-        <input
-          type="checkbox"
-          checked={isActive}
-          onChange={(e) => setIsActive(e.target.checked)}
-          className="w-4 h-4 rounded accent-kb-teal"
-        />
-        <div>
-          <p className="text-sm font-medium text-kb-charcoal">Exchange program active</p>
-          <p className="text-xs text-kb-muted">When disabled, the "Request Exchange" button is hidden for customers</p>
-        </div>
-      </label>
-      <button
-        onClick={() => saveMutation.mutate({ exchange_window_days: windowDays, exchange_active: isActive })}
-        disabled={saveMutation.isPending}
-        className="px-5 py-2.5 bg-kb-teal text-white text-sm font-medium rounded-lg hover:opacity-90 disabled:opacity-50"
-      >
-        {saveMutation.isPending ? 'Saving…' : 'Save Exchange'}
-      </button>
     </div>
   );
 }

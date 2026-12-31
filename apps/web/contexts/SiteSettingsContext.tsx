@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useState } from 'react';
 import { apiClient } from '@/lib/api';
+import type { ExchangeText } from '@/components/ui/ExchangePolicyContent';
 
 interface SiteSettings {
   newBadgeDays: number;
@@ -9,6 +10,8 @@ interface SiteSettings {
   lowStockLabels: boolean;
   storeName: string;
   paymentDisclaimer: { enabled: boolean; text: string };
+  /** Exchange wording (Admin → Settings → Exchange); null until loaded, or if it cannot be. */
+  exchange: ExchangeText | null;
 }
 
 const DEFAULT_DISCLAIMER_TEXT =
@@ -19,6 +22,7 @@ const DEFAULT: SiteSettings = {
   lowStockLabels: false,
   storeName: "Krishna's Bliss",
   paymentDisclaimer: { enabled: false, text: DEFAULT_DISCLAIMER_TEXT },
+  exchange: null,
 };
 
 const SiteSettingsContext = createContext<SiteSettings>(DEFAULT);
@@ -41,6 +45,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
               ? d.payment_disclaimer_text
               : DEFAULT_DISCLAIMER_TEXT,
           },
+          exchange: d.exchange_text && typeof d.exchange_text === 'object' ? d.exchange_text as ExchangeText : null,
         });
       })
       .catch(() => {/* keep defaults */});

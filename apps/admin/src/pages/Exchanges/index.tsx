@@ -4,6 +4,7 @@ import toast from 'react-hot-toast';
 import AdminLayout from '../../components/Layout/AdminLayout';
 import { api } from '../../lib/api';
 import { useDebounce } from '../../lib/hooks';
+import { reasonLabel, useExchangeReasons } from '../../lib/exchangeReasons';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -35,11 +36,6 @@ interface Meta { total: number; page: number; limit: number; pages: number }
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const REASON_LABELS: Record<string, string> = {
-  fabric_defect:               'Fabric defect',
-  different_from_description:  'Different from description',
-  other:                       'Other',
-};
 
 // Pre-defined rejection reasons. Picking 'other' reveals a free-text field.
 const REJECTION_REASONS: Array<{ value: string; label: string }> = [
@@ -85,6 +81,7 @@ function fmtDate(iso: string) {
 // ── Detail Slide-Over ─────────────────────────────────────────────────────────
 
 function ExchangeDetailPanel({ exchangeId, onClose }: { exchangeId: string; onClose: () => void }) {
+  const reasons = useExchangeReasons();
   const queryClient = useQueryClient();
   const [adminNotes, setAdminNotes] = useState('');
   const [showRejectForm, setShowRejectForm] = useState(false);
@@ -215,7 +212,7 @@ function ExchangeDetailPanel({ exchangeId, onClose }: { exchangeId: string; onCl
             {/* Reason + customer notes */}
             <section>
               <h3 className="text-sm font-semibold text-kb-charcoal mb-2">Reason</h3>
-              <p className="text-sm text-kb-charcoal">{REASON_LABELS[ex.reason] ?? ex.reason}</p>
+              <p className="text-sm text-kb-charcoal">{reasonLabel(ex.reason, reasons)}</p>
               {ex.customer_notes && (
                 <div className="mt-2 p-3 rounded-lg bg-amber-50/60 border border-amber-100">
                   <p className="text-xs font-medium text-amber-800 mb-1">Customer notes</p>
@@ -349,6 +346,7 @@ function ExchangeDetailPanel({ exchangeId, onClose }: { exchangeId: string; onCl
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 export default function ExchangesPage() {
+  const reasons = useExchangeReasons();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [page, setPage]             = useState(1);
   const [statusFilter, setStatusFilter] = useState<ExchangeStatus | ''>('');
@@ -451,7 +449,7 @@ export default function ExchangesPage() {
                   <td className="px-4 py-3 font-mono text-xs text-kb-teal">{r.exchange_number}</td>
                   <td className="px-4 py-3 text-kb-charcoal">{r.order_number}</td>
                   <td className="px-4 py-3 text-kb-muted truncate max-w-[200px]">{r.customer_email}</td>
-                  <td className="px-4 py-3 text-kb-muted">{REASON_LABELS[r.reason] ?? r.reason}</td>
+                  <td className="px-4 py-3 text-kb-muted">{reasonLabel(r.reason, reasons)}</td>
                   <td className="px-4 py-3"><StatusBadge status={r.status} /></td>
                   <td className="px-4 py-3 text-kb-muted">
                     {new Date(r.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}

@@ -3,13 +3,7 @@ import pool from '../db/client';
 import { requireCustomerAuth } from '../middleware/auth';
 import { sendOwnerExchangeRequest, sendExchangeReceived } from '../services/whatsapp';
 import { pushToCustomer } from '../services/push';
-
-// Human-readable labels for the reason enum stored in DB
-const REASON_LABELS: Record<string, string> = {
-  fabric_defect:               'Fabric defect',
-  different_from_description:  'Different from description',
-  other:                       'Other',
-};
+import { readExchangeText, reasonLabel as labelOf } from '../services/exchange-text';
 
 const router = Router();
 
@@ -36,7 +30,9 @@ router.post('/', requireCustomerAuth, async (req, res, next) => {
       return;
     }
 
-    const VALID_REASONS = ['fabric_defect', 'different_from_description', 'other'];
+    // The reasons offered now (Admin → Settings → Exchange).
+    const { reasons } = await readExchangeText();
+    const VALID_REASONS = reasons.map((r) => r.value);
     if (!VALID_REASONS.includes(reason)) {
       res.status(400).json({
         error: { message: `reason must be one of: ${VALID_REASONS.join(', ')}`, code: 'VALIDATION_ERROR' },
@@ -161,7 +157,7 @@ router.post('/', requireCustomerAuth, async (req, res, next) => {
       .join(', ')
       + (items.length > 3 ? ` +${items.length - 3} more` : '');
 
-    const reasonLabel = REASON_LABELS[reason] ?? reason;
+    const reasonLabel = labelOf(reason, reasons);
 
     // Owner alert
     sendOwnerExchangeRequest({

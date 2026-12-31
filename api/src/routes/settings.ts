@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import pool from '../db/client';
+import { fillExchangeText, readExchangeText, whatsappLink } from '../services/exchange-text';
 
 const router = Router();
 
@@ -42,6 +43,23 @@ router.get('/public', async (_req, res, next) => {
     for (const row of rows) {
       data[row.key] = row.value;
     }
+
+    // The exchange wording, saved or original, with {days}, {store} and
+    // {whatsapp} filled in: the shop shows it as it is.
+    const ex = await readExchangeText();
+    const vars = {
+      days:     Number(data.exchange_window_days ?? 7) || 7,
+      store:    typeof data.store_name === 'string' && data.store_name ? data.store_name : "Krishna's Bliss",
+      whatsapp: typeof data.whatsapp_number === 'string' ? data.whatsapp_number : '',
+    };
+    data.exchange_text = {
+      policy:            fillExchangeText(ex.policy, vars),
+      policy_updated_at: ex.policy_updated_at,
+      ack:               fillExchangeText(ex.ack, vars),
+      product_line:      fillExchangeText(ex.product_line, vars),
+      reasons:           ex.reasons,
+      whatsapp_url:      whatsappLink(vars.whatsapp)?.url ?? null,
+    };
 
     res.json({ data });
   } catch (err) {

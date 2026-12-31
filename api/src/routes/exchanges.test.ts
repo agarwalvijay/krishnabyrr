@@ -205,3 +205,52 @@ describe('GET /api/exchanges', () => {
     expect(res.status).toBe(401);
   });
 });
+
+// ── Exchange wording and reasons from Settings ─────────────────────────────────
+
+describe('exchange wording and reasons (Admin → Settings → Exchange)', () => {
+  const KEYS = ['exchange_reasons', 'exchange_policy', 'exchange_window_days', 'whatsapp_number', 'store_name'];
+  let before: Array<{ key: string; value: unknown }> = [];
+  const put = (key: string, value: unknown) => db.query(
+    `INSERT INTO settings (key, value) VALUES ($1, $2::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [key, JSON.stringify(value)]);
+  const ask = (reason: string) => request(app).post('/api/exchanges').set('Authorization', `Bearer ${customerToken}`)
+    .send({ order_id: testOrderId, items: [{ product_id: activeProductId, quantity: 1 }], reason });
+
+  beforeAll(async () => {
+    before = (await db.query('SELECT key, value FROM settings WHERE key = ANY($1)', [KEYS])).rows;
+  });
+  afterAll(async () => {
+    await db.query('DELETE FROM settings WHERE key = ANY($1)', [KEYS]);
+    for (const r of before) await put(r.key, r.value);
+  });
+
+  it('shows the original wording, filled in, when nothing is saved', async () => {
+    await db.query("DELETE FROM settings WHERE key IN ('exchange_policy', 'exchange_reasons')");
+    await put('exchange_window_days', 7);
+    await put('store_name', "Krishna's Bliss");
+    const ex = (await request(app).get('/api/settings/public')).body.data.exchange_text;
+    expect(ex.policy).toContain("At Krishna's Bliss, every piece is handcrafted");
+    expect(ex.policy).toContain('**7 days**');
+    expect(ex.policy).not.toMatch(/\{(days|store|whatsapp)\}/);
+    expect(ex.product_line).toBe('Exchange within 7 days of delivery. Please read our full [Exchange Policy](/pages/exchanges).');
+    expect(ex.reasons.map((r: { value: string }) => r.value)).toEqual(['fabric_defect', 'different_from_description', 'other']);
+  });
+
+  it('fills the saved wording from Settings and takes only the reasons offered now', async () => {
+    await put('exchange_policy', 'Within {days} days, ask {store} on {whatsapp}.');
+    await put('exchange_window_days', 10);
+    await put('whatsapp_number', '+918076664500');
+    await put('exchange_reasons', [{ value: 'wrong_colour', label: 'Wrong colour' }]);
+    const ex = (await request(app).get('/api/settings/public')).body.data.exchange_text;
+    expect(ex.policy).toBe("Within 10 days, ask Krishna's Bliss on [+91 80766 64500](https://wa.me/918076664500).");
+    expect(ex.whatsapp_url).toBe('https://wa.me/918076664500');
+
+    await db.query('DELETE FROM exchange_requests WHERE order_id = $1', [testOrderId]);
+    expect((await ask('fabric_defect')).status).toBe(400);   // no longer offered
+    const ok = await ask('wrong_colour');
+    expect(ok.status).toBe(201);
+    const { rows: [saved] } = await db.query('SELECT reason FROM exchange_requests WHERE order_id = $1', [testOrderId]);
+    expect(saved.reason).toBe('wrong_colour');
+  });
+});

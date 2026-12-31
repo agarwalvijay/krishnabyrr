@@ -11,6 +11,7 @@ import { useCustomerAuth, useIsLoggedIn } from '@/contexts/AuthContext';
 import { useSiteSettings } from '@/contexts/SiteSettingsContext';
 import { apiClient, formatINR, imageUrl, type CartData, type CartTotals } from '@/lib/api';
 import ExchangePolicyModal from '@/components/ui/ExchangePolicyModal';
+import { RichInline } from '@/components/ui/RichText';
 import PhoneInput from '@/components/ui/PhoneInput';
 import { payWithRazorpay } from '@/lib/razorpay';
 
@@ -75,7 +76,7 @@ function FieldError({ msg }: { msg?: string }) {
 
 export default function CheckoutPage() {
   const router    = useRouter();
-  const { storeName, paymentDisclaimer } = useSiteSettings();
+  const { storeName, paymentDisclaimer, exchange } = useSiteSettings();
   const { cart: ctxCart, totals: ctxTotals, refreshCart, removeCoupon, applyCoupon, pendingPromo } = useCart();
   const [couponInput, setCouponInput]     = useState('');
   const [couponError, setCouponError]     = useState('');
@@ -650,7 +651,9 @@ export default function CheckoutPage() {
                   }}
                 />
                 <span className="text-sm" style={{ color: 'var(--kb-charcoal)' }}>
-                  I understand {storeName} offers <strong>exchanges only</strong> — no cash refunds.{' '}
+                  {exchange
+                    ? <RichInline text={exchange.ack} />
+                    : <>I understand {storeName} offers <strong>exchanges only</strong> — no cash refunds.</>}{' '}
                   <button
                     type="button"
                     onClick={() => setShowExchangePolicy(true)}

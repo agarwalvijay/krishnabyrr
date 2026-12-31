@@ -98,6 +98,8 @@ export interface ProductDetail {
 }
 
 export interface PublicSettings {
+  /** Exchange wording from Admin → Settings → Exchange, filled in. */
+  exchange_text?: import('@/components/ui/ExchangePolicyContent').ExchangeText;
   store_name?: string;
   whatsapp_number?: string;
   exchange_window_days?: string;

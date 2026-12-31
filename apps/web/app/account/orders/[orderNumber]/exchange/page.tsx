@@ -4,12 +4,15 @@ import { useEffect, useState, useCallback } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import AccountLayout from '@/components/account/AccountLayout';
 import { apiClient, formatINR } from '@/lib/api';
+import { useSiteSettings } from '@/contexts/SiteSettingsContext';
 
-const REASONS = [
+// The reasons offered are set in Admin → Settings → Exchange; these are used
+// only until the settings load.
+const DEFAULT_REASONS = [
   { value: 'fabric_defect',              label: 'Fabric defect' },
   { value: 'different_from_description', label: 'Different from description' },
   { value: 'other',                      label: 'Other' },
-] as const;
+];
 
 interface LineItem {
   product_id: string;
@@ -37,6 +40,7 @@ export default function ExchangePage() {
   const [loading, setLoading]     = useState(true);
   const [selected, setSelected]   = useState<Record<string, SelectedItem>>({});
   const [reason, setReason]       = useState('');
+  const reasons = useSiteSettings().exchange?.reasons ?? DEFAULT_REASONS;
   const [notes, setNotes]         = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess]     = useState<string | null>(null);
@@ -169,7 +173,7 @@ export default function ExchangePage() {
               className="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none"
             >
               <option value="">Select a reason</option>
-              {REASONS.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+              {reasons.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
             </select>
           </div>
 
