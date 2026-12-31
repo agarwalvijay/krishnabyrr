@@ -227,7 +227,7 @@ function CustomerSlideOver({ customerId, onClose }: { customerId: string; onClos
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
       <div className="absolute inset-0 bg-black/30" onClick={onClose} />
-      <div className="relative z-50 w-full max-w-lg bg-white shadow-xl overflow-y-auto flex flex-col">
+      <div className="relative z-50 w-full max-w-5xl bg-white shadow-xl overflow-y-auto flex flex-col">
 
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 sticky top-0 bg-white z-10">
@@ -263,7 +263,8 @@ function CustomerSlideOver({ customerId, onClose }: { customerId: string; onClos
         )}
 
         {customer && (
-          <div className="flex-1 px-5 py-5 space-y-6">
+          <div className="flex-1 px-5 py-5 grid gap-x-8 gap-y-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-start">
+          <div className="space-y-6">
 
             {/* Summary */}
             <div className="grid grid-cols-2 gap-3">
@@ -417,74 +418,6 @@ function CustomerSlideOver({ customerId, onClose }: { customerId: string; onClos
               </div>
             </section>
 
-            {/* WhatsApp messages: to the account's phone, or about its orders */}
-            <section>
-              <h3 className="text-sm font-semibold text-kb-charcoal mb-1">WhatsApp messages</h3>
-              <WaMessageList filter={{ customer_id: customerId }} />
-            </section>
-
-            {/* Order history */}
-            <section>
-              <h3 className="text-sm font-semibold text-kb-charcoal mb-2">Order History</h3>
-              {customer.orders.length === 0 ? (
-                <p className="text-sm text-kb-muted">No orders yet.</p>
-              ) : (
-                <div className="space-y-2">
-                  {customer.orders.map(o => (
-                    <div key={o.id} className="flex items-center gap-3 border border-gray-100 rounded-lg px-3 py-2.5 text-sm">
-                      <span className="font-medium text-kb-teal w-28 flex-shrink-0">{o.order_number}</span>
-                      <span className="text-kb-muted text-xs flex-shrink-0">
-                        {new Date(o.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
-                      </span>
-                      <div className="flex gap-1.5 flex-1 justify-end flex-wrap">
-                        <Badge label={o.payment_status} colorClass={PAYMENT_COLORS[o.payment_status] ?? 'bg-gray-50 text-gray-600'} />
-                        <Badge label={o.fulfillment_status} colorClass={FULFIL_COLORS[o.fulfillment_status] ?? 'bg-gray-50 text-gray-600'} />
-                      </div>
-                      <span className="font-medium flex-shrink-0">{fmt(o.total)}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            {/* Link guest orders */}
-            <section>
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-sm font-semibold text-kb-charcoal">Link Guest Orders</h3>
-                <button
-                  onClick={loadLinkable}
-                  className="text-xs text-kb-teal underline"
-                >
-                  {showLinkable ? 'Refresh' : 'Find unlinked orders'}
-                </button>
-              </div>
-              {showLinkable && (
-                linkableOrders.length === 0 ? (
-                  <p className="text-xs text-kb-muted">No unlinked guest orders found for this email/phone.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {linkableOrders.map(o => (
-                      <div key={o.id} className="flex items-center gap-3 border border-dashed border-gray-200 rounded-lg px-3 py-2 text-sm">
-                        <span className="font-medium text-kb-charcoal w-28 flex-shrink-0">{o.order_number}</span>
-                        <span className="text-kb-muted text-xs flex-shrink-0">
-                          {new Date(o.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
-                        </span>
-                        <span className="flex-1 text-xs text-kb-muted truncate">{o.guest_email}</span>
-                        <span className="font-medium flex-shrink-0">{fmt(o.total)}</span>
-                        <button
-                          onClick={() => linkOrder(o.id)}
-                          disabled={linkBusy === o.id}
-                          className="px-2.5 py-1 rounded-md text-xs font-semibold bg-kb-teal text-white disabled:opacity-50"
-                        >
-                          {linkBusy === o.id ? '…' : 'Link'}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )
-              )}
-            </section>
-
             {/* Delete account */}
             <section className="border-t border-gray-100 pt-5">
               {!confirmDelete ? (
@@ -518,6 +451,78 @@ function CustomerSlideOver({ customerId, onClose }: { customerId: string; onClos
                 </div>
               )}
             </section>
+          </div>
+
+          {/* Orders and messages: the long lists, in the wider column */}
+          <div className="space-y-6">
+              {/* Order history */}
+              <section>
+                <h3 className="text-sm font-semibold text-kb-charcoal mb-2">Order History</h3>
+                {customer.orders.length === 0 ? (
+                  <p className="text-sm text-kb-muted">No orders yet.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {customer.orders.map(o => (
+                      <div key={o.id} className="flex items-center gap-3 border border-gray-100 rounded-lg px-3 py-2.5 text-sm">
+                        <span className="font-medium text-kb-teal w-28 flex-shrink-0">{o.order_number}</span>
+                        <span className="text-kb-muted text-xs flex-shrink-0">
+                          {new Date(o.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                        </span>
+                        <div className="flex gap-1.5 flex-1 justify-end flex-wrap">
+                          <Badge label={o.payment_status} colorClass={PAYMENT_COLORS[o.payment_status] ?? 'bg-gray-50 text-gray-600'} />
+                          <Badge label={o.fulfillment_status} colorClass={FULFIL_COLORS[o.fulfillment_status] ?? 'bg-gray-50 text-gray-600'} />
+                        </div>
+                        <span className="font-medium flex-shrink-0">{fmt(o.total)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Link guest orders */}
+              <section>
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="text-sm font-semibold text-kb-charcoal">Link Guest Orders</h3>
+                  <button
+                    onClick={loadLinkable}
+                    className="text-xs text-kb-teal underline"
+                  >
+                    {showLinkable ? 'Refresh' : 'Find unlinked orders'}
+                  </button>
+                </div>
+                {showLinkable && (
+                  linkableOrders.length === 0 ? (
+                    <p className="text-xs text-kb-muted">No unlinked guest orders found for this email/phone.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {linkableOrders.map(o => (
+                        <div key={o.id} className="flex items-center gap-3 border border-dashed border-gray-200 rounded-lg px-3 py-2 text-sm">
+                          <span className="font-medium text-kb-charcoal w-28 flex-shrink-0">{o.order_number}</span>
+                          <span className="text-kb-muted text-xs flex-shrink-0">
+                            {new Date(o.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                          </span>
+                          <span className="flex-1 text-xs text-kb-muted truncate">{o.guest_email}</span>
+                          <span className="font-medium flex-shrink-0">{fmt(o.total)}</span>
+                          <button
+                            onClick={() => linkOrder(o.id)}
+                            disabled={linkBusy === o.id}
+                            className="px-2.5 py-1 rounded-md text-xs font-semibold bg-kb-teal text-white disabled:opacity-50"
+                          >
+                            {linkBusy === o.id ? '…' : 'Link'}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                )}
+              </section>
+
+              {/* WhatsApp messages: to the account's phone, or about its orders */}
+              <section>
+                <h3 className="text-sm font-semibold text-kb-charcoal mb-1">WhatsApp messages</h3>
+                <WaMessageList filter={{ customer_id: customerId }} />
+              </section>
+          </div>
 
           </div>
         )}
