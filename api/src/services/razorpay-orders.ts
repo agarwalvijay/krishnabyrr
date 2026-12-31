@@ -22,13 +22,17 @@
  * return the stock. It also asks about each authorized order: refunded or
  * failed without capture → cancel it and give back what it took; captured
  * at Razorpay → mark it paid.
+ *
+ * An order still unpaid after REMIND_AFTER_MINUTES gets one WhatsApp reminder
+ * (kb_complete_order) with a link back to it, unless the customer has placed
+ * another order since.
  */
 
 import Razorpay from 'razorpay';
 import pool from '../db/client';
 import { notifyNewOrder } from './notifications';
 import { pushToCustomer } from './push';
-import { sendOrderConfirmed, sendOrderCancelled } from './whatsapp';
+import { sendOrderConfirmed, sendOrderCancelled, sendCompletePayment } from './whatsapp';
 import { releaseOrderHolds } from './order-release';
 import { createClaimToken } from './claim-token';
 
@@ -156,10 +160,55 @@ export async function expireAbandonedOrder(orderId: string): Promise<boolean> {
   }
 }
 
+// ── Payment reminder ──────────────────────────────────────────────────────────
+
+/**
+ * Sends the one WhatsApp reminder for a still-unpaid order. The UPDATE claims
+ * the reminder, so two passes cannot both send it. Skipped when the same phone
+ * has placed an order since: that order is the one the customer is paying
+ * for (or will get its own reminder). Returns false if nothing was sent.
+ */
+export async function sendPaymentReminder(orderId: string): Promise<boolean> {
+  const { rows: [o] } = await pool.query<{
+    id: string; order_number: string; total: string;
+    shipping_address: { name?: string; phone?: string };
+  }>(
+    `UPDATE orders o
+        SET payment_reminder_sent_at = NOW()
+      WHERE o.id = $1
+        AND o.payment_status     = 'pending'
+        AND o.fulfillment_status = 'unfulfilled'
+        AND o.payment_reminder_sent_at IS NULL
+        AND COALESCE(o.shipping_address->>'phone', '') <> ''
+        AND NOT EXISTS (
+              SELECT 1 FROM orders n
+               WHERE n.id <> o.id
+                 AND n.created_at > o.created_at
+                 AND n.shipping_address->>'phone' = o.shipping_address->>'phone')
+      RETURNING o.id, o.order_number, o.total::text, o.shipping_address`,
+    [orderId],
+  );
+  if (!o) return false;
+
+  const phone = o.shipping_address.phone as string;
+  const claimToken = await createClaimToken(o.id, phone);
+  sendCompletePayment({
+    phone,
+    name:        o.shipping_address.name?.trim() || 'there',
+    orderNumber: o.order_number,
+    total:       parseFloat(o.total),
+    claimToken,
+  });
+  console.log(`[reconciler] ${o.order_number}: payment reminder sent`);
+  return true;
+}
+
 // ── Reconciler ────────────────────────────────────────────────────────────────
 
 const CHECK_AFTER_MINUTES   = 10;   // give the browser time to call /verify-payment itself
 const ABANDON_AFTER_MINUTES = 120;  // long enough for a slow UPI approval or a retry
+const REMIND_AFTER_MINUTES  = 45;   // one WhatsApp reminder for an order still unpaid
+const REMIND_UNTIL_MINUTES  = 100;  // too close to the auto-cancel: no reminder
 const INTERVAL_MS           = 5 * 60_000;
 
 type PaymentLookup = (razorpayOrderId: string) => Promise<Array<{ id: string; status: string }>>;
@@ -167,11 +216,11 @@ type PaymentLookup = (razorpayOrderId: string) => Promise<Array<{ id: string; st
 /** One pass over pending Razorpay orders. Exported for tests. */
 export async function reconcilePendingRazorpayOrders(
   fetchPayments?: PaymentLookup,
-): Promise<{ authorized: number; expired: number }> {
+): Promise<{ authorized: number; expired: number; reminded: number }> {
   let lookup = fetchPayments;
   if (!lookup) {
     const rzp = getRazorpay();
-    if (!rzp) return { authorized: 0, expired: 0 };
+    if (!rzp) return { authorized: 0, expired: 0, reminded: 0 };
     lookup = async (id) => (await rzp.orders.fetchPayments(id)).items as Array<{ id: string; status: string }>;
   }
 
@@ -193,6 +242,7 @@ export async function reconcilePendingRazorpayOrders(
 
   let authorized = 0;
   let expired    = 0;
+  let reminded   = 0;
 
   for (const o of rows) {
     try {
@@ -215,15 +265,18 @@ export async function reconcilePendingRazorpayOrders(
       // A payment still in flight (status 'created') means the customer is
       // mid-checkout right now: leave the order alone this round.
       const inFlight = payments.some(p => p.status === 'created');
-      if (!inFlight && Number(o.age_minutes) >= ABANDON_AFTER_MINUTES) {
+      const age = Number(o.age_minutes);
+      if (!inFlight && age >= ABANDON_AFTER_MINUTES) {
         if (await expireAbandonedOrder(o.id)) expired++;
+      } else if (!inFlight && age >= REMIND_AFTER_MINUTES && age < REMIND_UNTIL_MINUTES) {
+        if (await sendPaymentReminder(o.id)) reminded++;
       }
     } catch (err) {
       console.error(`[reconciler] ${o.order_number}: check failed:`, err);
     }
   }
 
-  return { authorized, expired };
+  return { authorized, expired, reminded };
 }
 
 // ── Authorized orders ─────────────────────────────────────────────────────────
@@ -377,7 +430,7 @@ export function startPaymentReconciler(): void {
   const run = () => {
     reconcilePendingRazorpayOrders()
       .then(r => {
-        if (r.authorized || r.expired) console.log(`[reconciler] authorized=${r.authorized} expired=${r.expired}`);
+        if (r.authorized || r.expired || r.reminded) console.log(`[reconciler] authorized=${r.authorized} expired=${r.expired} reminded=${r.reminded}`);
       })
       .catch(err => console.error('[reconciler] pass failed:', err))
       .then(() => reconcileAuthorizedRazorpayOrders())

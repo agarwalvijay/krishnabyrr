@@ -348,6 +348,10 @@ router.post('/link-order', requireCustomerAuth, async (req, res, next) => {
   }
 });
 
+/** An order saved at checkout whose Razorpay payment can still be made. */
+const AWAITING_PAYMENT_SQL =
+  `(payment_method = 'razorpay' AND payment_status = 'pending' AND fulfillment_status <> 'cancelled')`;
+
 // ── POST /api/auth/claim-order ────────────────────────────────────────────────
 // One-tap account creation from a WhatsApp order-confirmation magic link.
 // Body: { token }. Validates the token, finds-or-creates a customer using the
@@ -367,7 +371,16 @@ router.post('/claim-order', async (req, res, next) => {
       return;
     }
     if (claim.used_at) {
-      res.status(410).json({ error: { message: 'This claim link has already been used', code: 'TOKEN_USED' } });
+      // A second tap on the same link (the payment reminder especially): the
+      // page can still open the order if this browser is signed in already.
+      const { rows: [o] } = await pool.query<{ order_number: string; awaiting_payment: boolean }>(
+        `SELECT order_number, ${AWAITING_PAYMENT_SQL} AS awaiting_payment FROM orders WHERE id = $1`,
+        [claim.order_id],
+      );
+      res.status(410).json({ error: {
+        message: 'This claim link has already been used', code: 'TOKEN_USED',
+        order_number: o?.order_number, awaiting_payment: o?.awaiting_payment ?? false,
+      } });
       return;
     }
     if (new Date(claim.expires_at).getTime() < Date.now()) {
@@ -379,8 +392,10 @@ router.post('/claim-order', async (req, res, next) => {
       id: string; order_number: string; customer_id: string | null;
       guest_email: string | null; total: string;
       shipping_address: { name?: string };
+      awaiting_payment: boolean;
     }>(
-      `SELECT id, order_number, customer_id, guest_email, total::text, shipping_address
+      `SELECT id, order_number, customer_id, guest_email, total::text, shipping_address,
+              ${AWAITING_PAYMENT_SQL} AS awaiting_payment
          FROM orders WHERE id = $1`,
       [claim.order_id],
     );
@@ -472,6 +487,7 @@ router.post('/claim-order', async (req, res, next) => {
         token: jwtToken,
         customer: { id: customerId, email: customerEmail, name: customerName, phone: customerPhone },
         order_number: order.order_number,
+        awaiting_payment: order.awaiting_payment,
       },
     });
   } catch (err) {

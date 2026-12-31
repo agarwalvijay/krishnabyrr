@@ -8,6 +8,11 @@ import { useCustomerAuth } from '@/contexts/AuthContext';
 
 type Status = 'verifying' | 'success' | 'error';
 
+/** Where a claimed order opens: its payment page while it is still unpaid. */
+function orderPath(orderNumber: string, awaitingPayment: boolean): string {
+  return awaitingPayment ? `/order/${encodeURIComponent(orderNumber)}/confirmation` : '/account/orders';
+}
+
 function ClaimPage() {
   const searchParams = useSearchParams();
   const router       = useRouter();
@@ -17,6 +22,7 @@ function ClaimPage() {
   const [status, setStatus]           = useState<Status>('verifying');
   const [message, setMessage]         = useState('');
   const [orderNumber, setOrderNumber] = useState<string | null>(null);
+  const [toPay, setToPay]             = useState(false);
 
   useEffect(() => {
     if (!token) {
@@ -26,24 +32,33 @@ function ClaimPage() {
     }
 
     apiClient
-      .post<{ data: { token: string; customer: Customer; order_number: string } }>(
+      .post<{ data: { token: string; customer: Customer; order_number: string; awaiting_payment?: boolean } }>(
         '/auth/claim-order',
         { token },
       )
       .then(res => {
-        const { token: jwt, customer, order_number } = res.data.data;
+        const { token: jwt, customer, order_number, awaiting_payment } = res.data.data;
         loginWithToken(jwt, customer);
         setOrderNumber(order_number);
+        setToPay(!!awaiting_payment);
         setStatus('success');
-        // Take them straight to their order list after a brief confirmation.
-        setTimeout(() => router.replace('/account/orders'), 1500);
+        // Take them to the order (or their order list) after a brief confirmation.
+        setTimeout(() => router.replace(orderPath(order_number, !!awaiting_payment)), awaiting_payment ? 800 : 1500);
       })
       .catch(err => {
-        const msg =
-          (err as { response?: { data?: { error?: { message?: string } } } })
-            ?.response?.data?.error?.message ?? 'Could not claim this order.';
+        const e = (err as { response?: { data?: { error?: {
+          message?: string; code?: string; order_number?: string; awaiting_payment?: boolean;
+        } } } })?.response?.data?.error;
+        // A link tapped a second time in a browser that is still signed in
+        // from the first tap: open the order again.
+        let signedIn = false;
+        try { signedIn = !!localStorage.getItem('kb_customer_token'); } catch { /* private mode */ }
+        if (e?.code === 'TOKEN_USED' && e.order_number && signedIn) {
+          router.replace(orderPath(e.order_number, !!e.awaiting_payment));
+          return;
+        }
         setStatus('error');
-        setMessage(msg);
+        setMessage(e?.message ?? 'Could not claim this order.');
       });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
@@ -77,10 +92,12 @@ function ClaimPage() {
               ✓
             </div>
             <h1 className="text-lg font-semibold" style={{ color: 'var(--kb-charcoal)' }}>
-              Order saved to your account
+              {toPay ? 'Opening your order' : 'Order saved to your account'}
             </h1>
             <p className="text-sm" style={{ color: 'var(--kb-muted)' }}>
-              {orderNumber ? `#${orderNumber} ` : ''}is now in your order history. Taking you there…
+              {toPay
+                ? `${orderNumber ? `#${orderNumber} ` : 'Your order '}is waiting for payment. Taking you there…`
+                : `${orderNumber ? `#${orderNumber} ` : ''}is now in your order history. Taking you there…`}
             </p>
           </>
         )}

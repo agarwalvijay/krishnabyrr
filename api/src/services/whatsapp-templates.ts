@@ -28,6 +28,10 @@ export const TEMPLATES: Record<string, TemplateInfo> = {
     label: 'Order confirmed', to: 'customer', link: 'View order',
     body: "Hi {{1}}! Your order *{{2}}* for ₹{{3}} is confirmed. We'll notify you when it ships.",
   },
+  kb_complete_order: {
+    label: 'Payment reminder', to: 'customer', link: 'Complete Payment',
+    body: "Hi {{1}}, your Krishna's Bliss order {{2}} for ₹{{3}} is waiting for payment. We are holding your pieces for a little while; tap below to complete payment.",
+  },
   kb_payment_fail: {
     label: 'Payment failed', to: 'customer',
     body: "Hi {{1}}, your payment for order {{2}} didn't go through. Please try again or contact us on WhatsApp.",

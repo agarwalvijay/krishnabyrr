@@ -17,6 +17,7 @@
  *   kb_login_link        (UTILITY)          — passwordless WhatsApp login
  *   kb_order_conf        (UTILITY)          — payment succeeded
  *   kb_payment_fail      (UTILITY)          — payment failed
+ *   kb_complete_order    (UTILITY)          — order saved at checkout, not yet paid
  *   kb_order_shipped     (UTILITY)          — order fulfilled/shipped
  *   kb_order_cancelled   (UTILITY)          — order cancelled
  *   kb_refund_initiated  (UTILITY)          — refund in progress
@@ -65,6 +66,15 @@
  *     Variables: {{1}} = customer name, {{2}} = order number, {{3}} = total (e.g. 2,450)
  *     Sample: "Hi Priya! Your order *KB-00123* for ₹2,450 is confirmed.
  *              We'll notify you when it ships."
+ *
+ *   kb_complete_order (UTILITY):
+ *     Body: "Hi {{1}}, your Krishna's Bliss order {{2}} for ₹{{3}} is waiting
+ *            for payment. We are holding your pieces for a little while; tap
+ *            below to complete payment."
+ *     Button: [Visit Website] label="Complete Payment"
+ *             URL base (fixed in Meta): https://krishnasbliss.com/account/claim?token=
+ *             URL suffix (dynamic):     {{1}}
+ *     Variables: {{1}} = customer name, {{2}} = order number, {{3}} = total (e.g. 2,450)
  *
  *   kb_payment_fail (UTILITY):
  *     Body: "Hi {{1}}, your payment for order {{2}} didn't go through.
@@ -340,6 +350,25 @@ export function sendOrderConfirmed(params: {
   send(
     params.phone,
     'kb_order_conf',
+    [
+      { type: 'body',   parameters: [txt(params.name), txt(params.orderNumber), txt(params.total.toLocaleString('en-IN'))] },
+      { type: 'button', sub_type: 'url', index: '0', parameters: [txt(params.claimToken)] },
+    ],
+    { order_number: params.orderNumber },
+  );
+}
+
+/** Reminds a customer whose order was saved at checkout but never paid. */
+export function sendCompletePayment(params: {
+  phone:       string;
+  name:        string;
+  orderNumber: string;
+  total:       number;
+  claimToken:  string;
+}): void {
+  send(
+    params.phone,
+    'kb_complete_order',
     [
       { type: 'body',   parameters: [txt(params.name), txt(params.orderNumber), txt(params.total.toLocaleString('en-IN'))] },
       { type: 'button', sub_type: 'url', index: '0', parameters: [txt(params.claimToken)] },

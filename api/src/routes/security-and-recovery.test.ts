@@ -286,6 +286,57 @@ describe('reconcilePendingRazorpayOrders', () => {
   });
 });
 
+describe('payment reminder (kb_complete_order)', () => {
+  async function reminded(id: string) {
+    const { rows: [o] } = await db.query('SELECT payment_reminder_sent_at FROM orders WHERE id = $1', [id]);
+    const { rows: t } = await db.query('SELECT token FROM account_claim_tokens WHERE order_id = $1', [id]);
+    return { sent: o.payment_reminder_sent_at !== null, tokens: t.length };
+  }
+
+  it('sends one reminder for an order unpaid after 45 minutes, never a second', async () => {
+    const id = await insertGuestOrder({ suffix: 'REM1', phone: '9000000101', minutesAgo: 50 });
+    const r = await reconcilePendingRazorpayOrders(async () => []);
+    expect(r.reminded).toBe(1);
+    expect(await reminded(id)).toEqual({ sent: true, tokens: 1 });
+    const r2 = await reconcilePendingRazorpayOrders(async () => []);
+    expect(r2.reminded).toBe(0);
+    expect(await reminded(id)).toEqual({ sent: true, tokens: 1 });
+  });
+
+  it('waits until 45 minutes and stays quiet close to the auto-cancel', async () => {
+    const early = await insertGuestOrder({ suffix: 'REM2', phone: '9000000102', minutesAgo: 30 });
+    const late  = await insertGuestOrder({ suffix: 'REM3', phone: '9000000103', minutesAgo: 105 });
+    await reconcilePendingRazorpayOrders(async () => []);
+    expect((await reminded(early)).sent).toBe(false);
+    expect((await reminded(late)).sent).toBe(false);
+  });
+
+  it('skips an order with a payment in flight, or when the customer has ordered again since', async () => {
+    const inFlight = await insertGuestOrder({ suffix: 'REM4', phone: '9000000104', minutesAgo: 50 });
+    await reconcilePendingRazorpayOrders(async (rid) => rid === 'order_REM4' ? [{ id: 'pay_y', status: 'created' }] : []);
+    expect((await reminded(inFlight)).sent).toBe(false);
+
+    const older = await insertGuestOrder({ suffix: 'REM5', phone: '9000000105', minutesAgo: 60 });
+    await insertGuestOrder({ suffix: 'REM6', phone: '9000000105', minutesAgo: 20, paymentStatus: 'authorized' });
+    await reconcilePendingRazorpayOrders(async () => []);
+    expect((await reminded(older)).sent).toBe(false);
+  });
+
+  it('the reminder link opens the unpaid order, and a second tap still names it', async () => {
+    const id = await insertGuestOrder({ suffix: 'REM7', phone: '9000000107', minutesAgo: 50 });
+    await reconcilePendingRazorpayOrders(async () => []);
+    const { rows: [t] } = await db.query<{ token: string }>('SELECT token FROM account_claim_tokens WHERE order_id = $1', [id]);
+
+    const res = await request(app).post('/api/auth/claim-order').send({ token: t.token });
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ order_number: PREFIX + 'REM7', awaiting_payment: true });
+
+    const again = await request(app).post('/api/auth/claim-order').send({ token: t.token });
+    expect(again.status).toBe(410);
+    expect(again.body.error).toMatchObject({ code: 'TOKEN_USED', order_number: PREFIX + 'REM7', awaiting_payment: true });
+  });
+});
+
 describe('reconcileAuthorizedRazorpayOrders', () => {
   async function authorizedOrder(suffix: string, opts: { coupon?: string | null; customerId?: string | null; fulfilled?: boolean } = {}) {
     const id = await insertGuestOrder({ suffix, paymentStatus: 'authorized', minutesAgo: 30, coupon: opts.coupon, customerId: opts.customerId });
