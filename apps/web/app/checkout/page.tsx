@@ -76,7 +76,10 @@ function FieldError({ msg }: { msg?: string }) {
 export default function CheckoutPage() {
   const router    = useRouter();
   const { storeName, paymentDisclaimer } = useSiteSettings();
-  const { cart: ctxCart, totals: ctxTotals, refreshCart, removeCoupon } = useCart();
+  const { cart: ctxCart, totals: ctxTotals, refreshCart, removeCoupon, applyCoupon, pendingPromo } = useCart();
+  const [couponInput, setCouponInput]     = useState('');
+  const [couponError, setCouponError]     = useState('');
+  const [couponLoading, setCouponLoading] = useState(false);
   const { customer } = useCustomerAuth();
   const isLoggedIn = useIsLoggedIn();
 
@@ -116,7 +119,13 @@ export default function CheckoutPage() {
     } catch {}
   }, []);
 
-  useEffect(() => { fetchCart(); }, [fetchCart]);
+  // Again when the coupon changes, e.g. a picked offer going on the bag.
+  useEffect(() => { fetchCart(); }, [fetchCart, ctxCart?.couponCode]);
+
+  // A picked offer that isn't on the bag yet waits in the coupon box.
+  useEffect(() => {
+    if (pendingPromo && !ctxCart?.couponCode) setCouponInput((v) => v || pendingPromo.code);
+  }, [pendingPromo, ctxCart?.couponCode]);
 
   const schema = useMemo(() => buildSchema(isLoggedIn), [isLoggedIn]);
 
@@ -737,6 +746,49 @@ export default function CheckoutPage() {
                   <div className="flex justify-between text-xs pl-3">
                     <span style={{ color: 'var(--kb-muted)' }}>of which GST</span>
                     <span style={{ color: 'var(--kb-muted)' }}>{formatINR(totals.gst)}</span>
+                  </div>
+                )}
+
+                {!cart.couponData && (
+                  <div className="pb-1">
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={couponInput}
+                        onChange={(e) => { setCouponInput(e.target.value.toUpperCase()); setCouponError(''); }}
+                        placeholder="Coupon code"
+                        aria-label="Coupon code"
+                        className="flex-1 min-w-0 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal"
+                      />
+                      <button
+                        type="button"
+                        disabled={couponLoading || !couponInput.trim()}
+                        onClick={async () => {
+                          const code = couponInput.trim().toUpperCase();
+                          if (!code) return;
+                          setCouponLoading(true);
+                          setCouponError('');
+                          try {
+                            await applyCoupon(code, watch('email') || undefined);
+                            setCouponInput('');
+                            await fetchCart();
+                          } catch (err: any) {
+                            setCouponError(err?.response?.data?.error?.message ?? 'Invalid coupon code.');
+                          } finally {
+                            setCouponLoading(false);
+                          }
+                        }}
+                        className="px-4 py-2 rounded-lg text-sm text-white disabled:opacity-50"
+                        style={{ background: 'var(--kb-charcoal)' }}
+                      >
+                        {couponLoading ? '…' : 'Apply'}
+                      </button>
+                    </div>
+                    {(couponError || (pendingPromo?.note && couponInput === pendingPromo.code)) && (
+                      <p className="text-xs mt-1.5" style={{ color: couponError || pendingPromo?.failed ? 'var(--kb-error)' : 'var(--kb-muted)' }}>
+                        {couponError || pendingPromo?.note}
+                      </p>
+                    )}
                   </div>
                 )}
 

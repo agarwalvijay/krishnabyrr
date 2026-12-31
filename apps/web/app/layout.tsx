@@ -32,6 +32,9 @@ import { CustomerAuthProvider } from '@/contexts/AuthContext';
 import { SiteSettingsProvider } from '@/contexts/SiteSettingsContext';
 import { WishlistProvider } from '@/contexts/WishlistContext';
 import { serverFetch, type PublicSettings } from '@/lib/api';
+import AnnouncementBar from '@/components/promo/AnnouncementBar';
+import PromoCatcher from '@/components/promo/PromoCatcher';
+import type { AnnouncementData } from '@/lib/promo';
 
 export const metadata: Metadata = {
   title: {
@@ -61,6 +64,9 @@ export const viewport: Viewport = {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const settings = await serverFetch<PublicSettings>('/api/settings/public', { revalidate: 3600 }).catch(() => ({} as PublicSettings));
   const gaId = settings.ga_tag ?? null;
+  // Dates and coupons are checked by the API; at most 5 minutes behind.
+  const announcement = await serverFetch<AnnouncementData | null>('/api/homepage/announcement', { revalidate: 300 })
+    .then((d) => (d && Array.isArray(d.messages) ? d : null)).catch(() => null);
 
   return (
     <html lang="en" className={`${inter.variable} ${cormorant.variable}`}>
@@ -98,7 +104,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               <WishlistProvider>
                 <OrganizationJsonLd />
                 <WebSiteJsonLd />
+                <AnnouncementBar data={announcement} />
                 <Header />
+                <Suspense fallback={null}>
+                  <PromoCatcher />
+                </Suspense>
                 <main className="flex-1">{children}</main>
                 <Footer />
               </WishlistProvider>

@@ -136,6 +136,24 @@ router.post('/tile-image', requireAuth, upload.single('image'), async (req, res,
   } catch (err) { next(err); }
 });
 
+// POST /api/admin/homepage/banner-image — stores the picture of a banner slide
+// and returns its address; the slide keeps it once the banner is saved.
+router.post('/banner-image', requireAuth, upload.single('image'), async (req, res, next) => {
+  try {
+    if (!req.file) {
+      res.status(400).json({ error: { message: 'No image file provided', code: 'NO_FILE' } });
+      return;
+    }
+    const filename = `${randomUUID()}.webp`;
+    await sharp(req.file.buffer)
+      .rotate()
+      .resize({ width: 1920, withoutEnlargement: true })
+      .webp({ quality: 85, effort: 5 })
+      .toFile(path.join(UPLOAD_DIR, filename));
+    res.status(201).json({ data: { path: `/uploads/${filename}` } });
+  } catch (err) { next(err); }
+});
+
 // POST /api/admin/homepage/blocks/:id/image
 // ?field=image_desktop (default) | image_mobile
 router.post('/blocks/:id/image', requireAuth, upload.single('image'), async (req, res, next) => {

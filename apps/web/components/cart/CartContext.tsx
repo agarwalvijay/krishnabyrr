@@ -10,6 +10,7 @@ import React, {
 } from 'react';
 import { apiClient, type CartData, type CartTotals } from '@/lib/api';
 import { useCustomerAuth } from '@/contexts/AuthContext';
+import { PROMO_EVENT, clearPromo, readPromo } from '@/lib/promo';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -20,7 +21,17 @@ interface CartState {
   open:    boolean;
 }
 
+/** The offer the shopper picked, waiting to go on the bag. */
+export interface PendingPromo {
+  code:  string;
+  /** Why it isn't on the bag yet, e.g. the minimum order. */
+  note?: string;
+  /** It can't be used (expired, used up): shown once, not tried again. */
+  failed?: boolean;
+}
+
 interface CartContextValue extends CartState {
+  pendingPromo:  PendingPromo | null;
   openCart:      () => void;
   closeCart:     () => void;
   refreshCart:   () => Promise<void>;
@@ -130,13 +141,55 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     setState(s => ({ ...s, loading: false }));
   }, [refreshCart]);
 
+  // ── A picked offer goes on the bag by itself ──────────────────────────────
+  // Tried whenever the bag changes, until it applies; a coupon that can't be
+  // used at all is dropped. Removing or replacing the coupon by hand drops it
+  // too, so it never comes back against the shopper's choice.
+  const [pendingPromo, setPendingPromo] = useState<PendingPromo | null>(null);
+  useEffect(() => {
+    const load = () => setPendingPromo((p) => {
+      const code = readPromo();
+      if (code) return p?.code === code && !p.failed ? p : { code };
+      return p?.failed ? p : null;
+    });
+    load();
+    window.addEventListener(PROMO_EVENT, load);
+    window.addEventListener('storage', load);
+    return () => { window.removeEventListener(PROMO_EVENT, load); window.removeEventListener('storage', load); };
+  }, []);
+
+  const lastTry = useRef('');
+  useEffect(() => {
+    const cart = state.cart;
+    if (!cart || !pendingPromo || pendingPromo.failed) return;
+    if (cart.couponCode?.toUpperCase() === pendingPromo.code) { clearPromo(); return; }
+    if (cart.items.length === 0) return;
+    const key = `${pendingPromo.code}|${state.totals?.subtotal ?? ''}|${customer?.id ?? ''}`;
+    if (lastTry.current === key) return;
+    lastTry.current = key;
+    const code = pendingPromo.code;
+    apiClient.post('/cart/coupon', { code })
+      .then(() => { clearPromo(); return refreshCart(); })
+      .catch((err) => {
+        const e = err?.response?.data?.error as { code?: string; message?: string } | undefined;
+        // Worth trying again once the bag or the date changes.
+        const later = !e?.code || ['MIN_ORDER_NOT_MET', 'NOT_YET_VALID', 'RATE_LIMITED'].includes(e.code);
+        if (!later) clearPromo();
+        setPendingPromo({ code, note: e?.message, failed: !later });
+      });
+  }, [state.cart, state.totals?.subtotal, pendingPromo, customer?.id, refreshCart]);
+
   const applyCoupon = useCallback(async (code: string, guestEmail?: string) => {
     await apiClient.post('/cart/coupon', { code, guestEmail });
+    clearPromo();
+    setPendingPromo(null);
     await refreshCart();
   }, [refreshCart]);
 
   const removeCoupon = useCallback(async () => {
     await apiClient.delete('/cart/coupon');
+    clearPromo();
+    setPendingPromo(null);
     await refreshCart();
   }, [refreshCart]);
 
@@ -149,6 +202,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     <CartContext.Provider
       value={{
         ...state,
+        pendingPromo,
         openCart,
         closeCart,
         refreshCart,

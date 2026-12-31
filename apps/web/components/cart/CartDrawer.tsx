@@ -10,7 +10,7 @@ import { imageUrl, formatINR, type CartItem } from '@/lib/api';
 export default function CartDrawer() {
   const {
     open, closeCart, cart, totals, loading,
-    updateItem, removeItem, applyCoupon, removeCoupon,
+    updateItem, removeItem, applyCoupon, removeCoupon, pendingPromo,
   } = useCart();
 
   const [couponInput, setCouponInput] = useState('');
@@ -24,6 +24,11 @@ export default function CartDrawer() {
       setCouponError('');
     }
   }, [open]);
+
+  // A picked offer that isn't on the bag yet waits in the coupon box.
+  useEffect(() => {
+    if (open && pendingPromo && !cart?.couponData) setCouponInput((v) => v || pendingPromo.code);
+  }, [open, pendingPromo, cart?.couponData]);
 
   // Trap focus + prevent body scroll
   const drawerRef = useRef<HTMLDivElement>(null);
@@ -156,9 +161,13 @@ export default function CartDrawer() {
                       {couponLoading ? '...' : 'Apply'}
                     </button>
                   </div>
-                  {couponError && (
+                  {couponError ? (
                     <p className="text-xs text-kb-error mt-1.5">{couponError}</p>
-                  )}
+                  ) : pendingPromo?.note && couponInput === pendingPromo.code ? (
+                    <p className={`text-xs mt-1.5 ${pendingPromo.failed ? 'text-kb-error' : 'text-kb-muted'}`}>
+                      {pendingPromo.failed ? pendingPromo.note : `${pendingPromo.note} It will apply once your bag qualifies.`}
+                    </p>
+                  ) : null}
                 </div>
               )}
             </div>

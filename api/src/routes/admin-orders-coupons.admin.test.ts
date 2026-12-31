@@ -505,3 +505,95 @@ describe('Admin settings', () => {
   });
 });
 
+
+// ── Promotions: banner slides and the announcement bar ───────────────────────
+
+describe('Homepage promotions', () => {
+  const day = 24 * 3600 * 1000;
+  const iso = (ms: number) => new Date(Date.now() + ms).toISOString();
+  const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+
+  beforeAll(async () => {
+    await testPool.query(
+      `INSERT INTO coupons (code, type, value, valid_until, is_active) VALUES
+         ('PROMOLIVE', 'percentage', 10, NOW() + INTERVAL '2 days', TRUE),
+         ('PROMOOVER', 'percentage', 10, NOW() - INTERVAL '1 day', TRUE),
+         ('PROMOOFF',  'percentage', 10, NULL, FALSE)`,
+    );
+  });
+
+  it('shows only the slides on schedule whose coupon still works, with the countdown end', async () => {
+    const created = await request(app).post('/api/admin/homepage/blocks').set(admin()).send({
+      type: 'banner', is_active: true,
+      payload: {
+        height: 'lg',
+        slides: [
+          { heading: 'Always on' },
+          { heading: 'Not yet', starts_at: iso(day) },
+          { heading: 'Ended', ends_at: iso(-day) },
+          { heading: 'Live offer', coupon_code: 'promolive', show_countdown: true, ends_at: iso(5 * day) },
+          { heading: 'Expired offer', coupon_code: 'PROMOOVER' },
+          { heading: 'Switched-off offer', coupon_code: 'PROMOOFF' },
+        ],
+      },
+    });
+    expect(created.status).toBe(201);
+    const pub = await request(app).get('/api/homepage/blocks');
+    const block = pub.body.data.find((b: { id: string }) => b.id === created.body.data.id);
+    const slides = block.payload.slides as Array<{ heading: string; coupon: { code: string } | null; countdown_until: string | null }>;
+    expect(slides.map((s) => s.heading)).toEqual(['Always on', 'Live offer']);
+    expect(slides[1].coupon?.code).toBe('PROMOLIVE');
+    // The coupon runs out (2 days) before the slide's end date (5 days).
+    const left = Date.parse(slides[1].countdown_until!) - Date.now();
+    expect(left).toBeGreaterThan(1.9 * day);
+    expect(left).toBeLessThan(2.1 * day);
+    expect(slides[0].countdown_until).toBeNull();
+    await request(app).delete(`/api/admin/homepage/blocks/${created.body.data.id}`).set(admin());
+  });
+
+  it('a banner saved before slides is one slide, and a banner with none showing is left out', async () => {
+    const old = await request(app).post('/api/admin/homepage/blocks').set(admin())
+      .send({ type: 'banner', is_active: true, payload: { heading: 'Old style', cta_href: '/shop' } });
+    const none = await request(app).post('/api/admin/homepage/blocks').set(admin())
+      .send({ type: 'banner', is_active: true, payload: { slides: [{ heading: 'Later', starts_at: iso(day) }] } });
+    const pub = await request(app).get('/api/homepage/blocks');
+    const oldPub = pub.body.data.find((b: { id: string }) => b.id === old.body.data.id);
+    expect(oldPub.payload.slides).toHaveLength(1);
+    expect(oldPub.payload.slides[0]).toMatchObject({ heading: 'Old style', cta_href: '/shop', coupon: null });
+    expect(pub.body.data.some((b: { id: string }) => b.id === none.body.data.id)).toBe(false);
+    for (const id of [old.body.data.id, none.body.data.id]) {
+      await request(app).delete(`/api/admin/homepage/blocks/${id}`).set(admin());
+    }
+  });
+
+  it('the announcement bar shows its live messages, and nothing when off', async () => {
+    expect((await request(app).get('/api/homepage/announcement')).body.data).toBeNull();
+    const bar = {
+      enabled: true, rotate_seconds: 6, bg_color: '#1A6B6B',
+      messages: [
+        { id: 'a', text: 'Free shipping over ₹2,999' },
+        { id: 'b', text: '10% off this weekend', coupon_code: 'PROMOLIVE', link: '/shop' },
+        { id: 'c', text: 'Old sale', coupon_code: 'PROMOOVER' },
+        { id: 'd', text: '   ' },
+      ],
+    };
+    expect((await request(app).put('/api/admin/settings').set(admin()).send({ announcement_bar: bar })).status).toBe(200);
+    const on = (await request(app).get('/api/homepage/announcement')).body.data;
+    expect(on.rotate_seconds).toBe(6);
+    expect(on.bg_color).toBe('#1A6B6B');
+    expect(on.messages.map((m: { id: string }) => m.id)).toEqual(['a', 'b']);
+    expect(on.messages[1].coupon.code).toBe('PROMOLIVE');
+
+    await request(app).put('/api/admin/settings').set(admin()).send({ announcement_bar: { ...bar, enabled: false } });
+    expect((await request(app).get('/api/homepage/announcement')).body.data).toBeNull();
+  });
+
+  it('saves a slide picture as a web address', async () => {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    const res = await request(app).post('/api/admin/homepage/banner-image').set(admin())
+      .attach('image', png, { filename: 'slide.png', contentType: 'image/png' });
+    expect(res.status).toBe(201);
+    expect(res.body.data.path).toMatch(/^\/uploads\/[0-9a-f-]+\.webp$/);
+  });
+});

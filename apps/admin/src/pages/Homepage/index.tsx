@@ -1,11 +1,11 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useForm } from 'react-hook-form';
 import toast from 'react-hot-toast';
 import AdminLayout from '../../components/Layout/AdminLayout';
 import { api, imageUrl } from '../../lib/api';
 import ProductSectionForm, { type ProductSectionPayload } from './ProductSectionForm';
-import ImageDropzone from './ImageDropzone';
+import BannerSlidesForm, { slidesOf, HEIGHT_OPTIONS, type BannerPayload } from './BannerSlidesForm';
+import AnnouncementBarCard from './AnnouncementBarCard';
 import { FabricTilesForm, OccasionTilesForm, type FabricTilesPayload, type OccasionTilesPayload } from './TileSectionForms';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -18,28 +18,6 @@ const BLOCK_TYPE_LABELS: Record<BlockType, string> = {
   fabric_tiles: 'Shop by fabric',
   occasion_tiles: 'Shop by occasion',
 };
-type CtaType = 'shop_all' | 'category' | 'collection' | 'sale' | 'custom';
-
-type BannerHeight = 'sm' | 'md' | 'lg' | 'xl';
-
-const HEIGHT_OPTIONS: Array<{ value: BannerHeight; label: string; hint: string }> = [
-  { value: 'sm', label: 'Small',  hint: '180px — compact strip' },
-  { value: 'md', label: 'Medium', hint: '360px — standard' },
-  { value: 'lg', label: 'Large',  hint: '500px — hero' },
-  { value: 'xl', label: 'XL',     hint: '650px — full hero' },
-];
-
-interface BannerPayload {
-  heading: string;
-  subheading?: string;
-  cta_label?: string;
-  cta_href?: string;
-  image_desktop?: string;
-  image_mobile?: string;
-  bg_color?: string;
-  height?: BannerHeight;
-}
-
 
 interface CollectionItem {
   id: string;
@@ -74,319 +52,6 @@ interface HomepageBlock {
   is_active: boolean;
   payload: BannerPayload | ProductSectionPayload | FabricTilesPayload | OccasionTilesPayload;
   source_collection?: CollectionItem | null;
-}
-
-// ── Constants ─────────────────────────────────────────────────────────────────
-
-const COLOR_PRESETS = [
-  { label: 'Peacock Teal',  hex: '#1A6B6B' },
-  { label: 'Peacock Blue',  hex: '#1E3F8B' },
-  { label: 'Deep Navy',     hex: '#12192E' },
-  { label: 'Ivory Cream',   hex: '#FAF6EF' },
-  { label: 'Charcoal',      hex: '#1C1C1C' },
-] as const;
-
-const CTA_OPTIONS: { value: CtaType; label: string }[] = [
-  { value: 'shop_all',   label: 'Shop All' },
-  { value: 'category',   label: 'Category' },
-  { value: 'collection', label: 'Collection' },
-  { value: 'sale',       label: 'Sale' },
-  { value: 'custom',     label: 'Custom' },
-];
-
-const inputCls = 'w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-kb-teal/30 focus:border-kb-teal outline-none';
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-function detectCtaType(href?: string): CtaType {
-  if (!href) return 'shop_all';
-  if (href === '/shop' || href === '/shop/') return 'shop_all';
-  if (href.includes('on_sale') || href.includes('sale')) return 'sale';
-  if (href.startsWith('/shop/')) return 'category';
-  if (href.startsWith('/collections/') || href.startsWith('/shop?collection=')) return 'collection';
-  if (!href || href === '/shop') return 'shop_all';
-  return 'custom';
-}
-
-// ── FIX 2 + 3: Banner Form ────────────────────────────────────────────────────
-
-interface BannerFormValues {
-  heading: string;
-  subheading: string;
-  cta_label: string;
-}
-
-function BannerForm({
-  defaultValues,
-  blockId,
-  onSave,
-  isSaving,
-  collections,
-  categories,
-}: {
-  defaultValues: Partial<BannerPayload>;
-  blockId: string | null;
-  onSave: (payload: BannerPayload, pendingDesktop?: File) => void;
-  isSaving: boolean;
-  collections: CollectionItem[];
-  categories: CategoryItem[];
-}) {
-  const { register, handleSubmit } = useForm<BannerFormValues>({
-    defaultValues: {
-      heading:    defaultValues.heading    ?? '',
-      subheading: defaultValues.subheading ?? '',
-      cta_label:  defaultValues.cta_label  ?? '',
-    },
-  });
-
-  // FIX 2: CTA state
-  const existingCtaType = detectCtaType(defaultValues.cta_href);
-  const [ctaType, setCtaType]             = useState<CtaType>(existingCtaType);
-  const [ctaCategory, setCtaCategory]     = useState<string>(
-    existingCtaType === 'category'   ? (defaultValues.cta_href?.replace('/shop/', '') ?? '')   : ''
-  );
-  const [ctaCollection, setCtaCollection] = useState<string>(
-    existingCtaType === 'collection'
-      ? (defaultValues.cta_href?.replace('/shop?collection=', '').replace('/collections/', '') ?? '')
-      : ''
-  );
-  const [ctaCustom, setCtaCustom]         = useState<string>(
-    existingCtaType === 'custom' ? (defaultValues.cta_href ?? '') : ''
-  );
-
-  // Height state
-  const [height, setHeight] = useState<BannerHeight>(defaultValues.height ?? 'lg');
-
-  // FIX 3: Color state
-  const isPreset = COLOR_PRESETS.some(p => p.hex === defaultValues.bg_color);
-  const [bgColor, setBgColor]             = useState<string>(defaultValues.bg_color ?? COLOR_PRESETS[0].hex);
-  const [showCustomColor, setShowCustomColor] = useState(!isPreset && !!defaultValues.bg_color);
-
-  // FIX 1: Pending image state (new block only) + current paths (existing block)
-  const [pendingDesktop, setPendingDesktop] = useState<File | undefined>(undefined);
-  const [desktopPath, setDesktopPath]       = useState<string | undefined>(defaultValues.image_desktop);
-  const [mobilePath,  setMobilePath]        = useState<string | undefined>(defaultValues.image_mobile);
-  const [showMobile, setShowMobile]         = useState(!!defaultValues.image_mobile);
-
-  const handleDesktopReady   = useCallback((file: File) => setPendingDesktop(file), []);
-  const handleMobileReady    = useCallback((_file: File) => { /* mobile pending not yet supported for new blocks */ }, []);
-  const handleDesktopUploaded = useCallback((path: string) => setDesktopPath(path), []);
-  const handleMobileUploaded  = useCallback((path: string) => setMobilePath(path), []);
-
-  const buildCtaHref = (): string => {
-    if (ctaType === 'shop_all')   return '/shop';
-    if (ctaType === 'sale')       return '/shop?on_sale=true';
-    if (ctaType === 'category')   return ctaCategory   ? `/shop/${ctaCategory}` : '/shop';
-    if (ctaType === 'collection') return ctaCollection ? `/shop?collection=${ctaCollection}` : '/shop';
-    return ctaCustom;
-  };
-
-  const onSubmit = (values: BannerFormValues) => {
-    const payload: BannerPayload = {
-      heading:        values.heading,
-      subheading:     values.subheading || undefined,
-      cta_label:      values.cta_label  || undefined,
-      cta_href:       buildCtaHref()    || undefined,
-      bg_color:       bgColor           || undefined,
-      image_desktop:  desktopPath,
-      image_mobile:   mobilePath,
-      height,
-    };
-    onSave(payload, pendingDesktop);
-  };
-
-  return (
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-      {/* Heading */}
-      <div>
-        <label className="block text-xs text-kb-muted mb-1">Heading *</label>
-        <input {...register('heading', { required: true })} className={inputCls} placeholder="Headline text" />
-      </div>
-
-      {/* Subheading */}
-      <div>
-        <label className="block text-xs text-kb-muted mb-1">Subheading</label>
-        <input {...register('subheading')} className={inputCls} placeholder="Supporting text" />
-      </div>
-
-      {/* CTA Label */}
-      <div>
-        <label className="block text-xs text-kb-muted mb-1">CTA Label</label>
-        <input {...register('cta_label')} className={inputCls} placeholder="Shop Now" />
-      </div>
-
-      {/* FIX 2: CTA Link Picker */}
-      <div>
-        <label className="block text-xs text-kb-muted mb-2">CTA Link</label>
-        <div className="flex flex-wrap gap-1.5 mb-2">
-          {CTA_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              onClick={() => setCtaType(opt.value)}
-              className={[
-                'px-2.5 py-1 text-xs rounded-md border transition-colors',
-                ctaType === opt.value
-                  ? 'border-kb-teal bg-teal-50 text-kb-teal font-medium'
-                  : 'border-gray-200 text-kb-muted hover:border-gray-300',
-              ].join(' ')}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-
-        {(ctaType === 'shop_all' || ctaType === 'sale') && (
-          <p className="text-xs text-kb-muted bg-gray-50 px-2 py-1.5 rounded-md">
-            {ctaType === 'shop_all' ? '/shop' : '/shop?on_sale=true'}
-          </p>
-        )}
-        {ctaType === 'category' && (
-          <select
-            value={ctaCategory}
-            onChange={(e) => setCtaCategory(e.target.value)}
-            className={inputCls}
-          >
-            <option value="">Select category…</option>
-            {categories.map((c) => (
-              <option key={c.id} value={c.slug}>{c.name}</option>
-            ))}
-          </select>
-        )}
-        {ctaType === 'collection' && (
-          <select
-            value={ctaCollection}
-            onChange={(e) => setCtaCollection(e.target.value)}
-            className={inputCls}
-          >
-            <option value="">Select collection…</option>
-            {collections.map((c) => (
-              <option key={c.id} value={c.slug}>{c.name}</option>
-            ))}
-          </select>
-        )}
-        {ctaType === 'custom' && (
-          <input
-            value={ctaCustom}
-            onChange={(e) => setCtaCustom(e.target.value)}
-            className={inputCls}
-            placeholder="https://… or /path"
-          />
-        )}
-      </div>
-
-      {/* FIX 1: Desktop image dropzone */}
-      <ImageDropzone
-        label="Desktop Image"
-        currentPath={defaultValues.image_desktop}
-        blockId={blockId}
-        field="image_desktop"
-        onFileReady={handleDesktopReady}
-        onUploaded={handleDesktopUploaded}
-      />
-
-      {/* Mobile image (collapsed by default) */}
-      <div>
-        <button
-          type="button"
-          onClick={() => setShowMobile((v) => !v)}
-          className="text-xs text-kb-teal hover:underline"
-        >
-          {showMobile ? '− Hide mobile image' : '+ Add mobile image (optional)'}
-        </button>
-        {showMobile && (
-          <div className="mt-2">
-            <ImageDropzone
-              label="Mobile Image"
-              currentPath={defaultValues.image_mobile}
-              blockId={blockId}
-              field="image_mobile"
-              onFileReady={handleMobileReady}
-              onUploaded={handleMobileUploaded}
-            />
-          </div>
-        )}
-      </div>
-
-      {/* Banner height */}
-      <div>
-        <label className="block text-xs text-kb-muted mb-2">Banner Height</label>
-        <div className="flex gap-2">
-          {HEIGHT_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              title={opt.hint}
-              onClick={() => setHeight(opt.value)}
-              className={[
-                'flex-1 py-1.5 text-xs rounded-md border transition-colors',
-                height === opt.value
-                  ? 'border-kb-teal bg-teal-50 text-kb-teal font-semibold'
-                  : 'border-gray-200 text-kb-muted hover:border-gray-300',
-              ].join(' ')}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* FIX 3: Background color swatches */}
-      <div>
-        <label className="block text-xs text-kb-muted mb-2">Background Color</label>
-        <div className="flex items-center gap-2 flex-wrap">
-          {COLOR_PRESETS.map((preset) => (
-            <button
-              key={preset.hex}
-              type="button"
-              title={preset.label}
-              onClick={() => { setBgColor(preset.hex); setShowCustomColor(false); }}
-              className={[
-                'w-7 h-7 rounded-full border-2 transition-transform',
-                bgColor === preset.hex && !showCustomColor
-                  ? 'border-kb-gold scale-110'
-                  : 'border-transparent hover:scale-105',
-              ].join(' ')}
-              style={{ backgroundColor: preset.hex }}
-            />
-          ))}
-          <button
-            type="button"
-            onClick={() => setShowCustomColor((v) => !v)}
-            className={[
-              'text-xs px-2 py-1 rounded-md border transition-colors',
-              showCustomColor
-                ? 'border-kb-gold text-amber-700 bg-amber-50'
-                : 'border-gray-200 text-kb-muted hover:border-gray-300',
-            ].join(' ')}
-          >
-            Custom…
-          </button>
-        </div>
-        {showCustomColor && (
-          <input
-            type="text"
-            value={bgColor}
-            onChange={(e) => setBgColor(e.target.value)}
-            className={`${inputCls} mt-2`}
-            placeholder="#f5f0e8"
-          />
-        )}
-        <div className="mt-1.5 flex items-center gap-2">
-          <div className="w-5 h-5 rounded border border-gray-200" style={{ backgroundColor: bgColor }} />
-          <span className="text-xs text-kb-muted">{bgColor}</span>
-        </div>
-      </div>
-
-      <button
-        type="submit"
-        disabled={isSaving}
-        className="w-full px-4 py-2.5 bg-kb-teal text-white text-sm font-medium rounded-lg hover:opacity-90 disabled:opacity-50"
-      >
-        {isSaving ? 'Saving…' : 'Save Block'}
-      </button>
-    </form>
-  );
 }
 
 // ── FIX 7: Slide-Over with parallel data loading ──────────────────────────────
@@ -429,31 +94,13 @@ function BlockSlideOver({
   const tags        = tagsData        ?? {};
   const categories  = categoriesData  ?? [];
 
-  // Banner save: two-phase if new block + pending image file
-  const handleBannerSave = async (payload: BannerPayload, pendingDesktop?: File) => {
+  const handleBannerSave = async (payload: BannerPayload) => {
     setIsSaving(true);
     try {
-      const body = {
-        type: 'banner',
-        display_order: block?.display_order ?? 99,
-        is_active: true,
-        payload,
-      };
-      const res = isNew
-        ? await api.post<{ data: HomepageBlock }>('/admin/homepage/blocks', body)
-        : await api.put<{ data: HomepageBlock }>(`/admin/homepage/blocks/${existingBlock!.id}`, body);
-
-      const savedId = res.data.data.id;
-      if (pendingDesktop) {
-        const fd = new FormData();
-        fd.append('image', pendingDesktop);
-        await api.post(
-          `/admin/homepage/blocks/${savedId}/image?field=image_desktop`,
-          fd,
-          { headers: { 'Content-Type': 'multipart/form-data' } }
-        );
-      }
-
+      // Saving keeps a hidden banner hidden; a new one starts shown.
+      const body = { type: 'banner', display_order: block?.display_order ?? 99, payload };
+      if (isNew) await api.post('/admin/homepage/blocks', { ...body, is_active: true });
+      else await api.put(`/admin/homepage/blocks/${existingBlock!.id}`, body);
       toast.success(isNew ? 'Block created' : 'Block updated');
       queryClient.invalidateQueries({ queryKey: ['admin-homepage-blocks'] });
       onClose();
@@ -562,9 +209,8 @@ function BlockSlideOver({
               <p className="text-xs text-kb-muted">Loading form data…</p>
             </div>
           ) : blockType === 'banner' ? (
-            <BannerForm
-              defaultValues={existingPayload as Partial<BannerPayload>}
-              blockId={existingBlock?.id ?? null}
+            <BannerSlidesForm
+              defaultValues={existingPayload as BannerPayload}
               onSave={handleBannerSave}
               isSaving={isSaving}
               collections={collections}
@@ -615,10 +261,10 @@ function BlockCard({
 }) {
   const bp = block.payload as BannerPayload;
   const pp = block.payload as ProductSectionPayload;
+  const slides = block.type === 'banner' ? slidesOf(bp) : [];
+  const first = slides[0];
 
-  const thumbnailUrl = block.type === 'banner' && bp.image_desktop
-    ? imageUrl(bp.image_desktop)
-    : null;
+  const thumbnailUrl = first?.image_desktop ? imageUrl(first.image_desktop) : null;
 
   const sourceLabel = block.type === 'product_section'
     ? pp.source_label
@@ -645,7 +291,7 @@ function BlockCard({
         ) : (
           <div
             className="flex-shrink-0 w-20 h-12 rounded-md border border-gray-100 flex items-center justify-center"
-            style={{ backgroundColor: bp.bg_color ?? '#FAF6EF' }}
+            style={{ backgroundColor: first?.bg_color ?? '#FAF6EF' }}
           >
             <span className="text-xs font-semibold text-white/80 drop-shadow">A</span>
           </div>
@@ -670,7 +316,7 @@ function BlockCard({
       {/* Content */}
       <div className="flex-1 min-w-0">
         <p className="text-sm font-medium text-kb-charcoal truncate">
-          {(block.payload as BannerPayload).heading}
+          {block.type === 'banner' ? first?.heading ?? 'Banner' : (block.payload as { heading?: string }).heading}
         </p>
         {block.type === 'product_section' && (
           <p className="text-xs text-kb-muted mt-0.5 truncate">
@@ -690,8 +336,13 @@ function BlockCard({
             Occasion tiles · {(block.payload as OccasionTilesPayload).tiles?.length ?? 0} tiles
           </p>
         )}
-        {block.type === 'banner' && bp.cta_href && (
-          <p className="text-xs text-kb-muted mt-0.5 truncate">→ {bp.cta_href}</p>
+        {block.type === 'banner' && (
+          <p className="text-xs text-kb-muted mt-0.5 truncate">
+            {HEIGHT_OPTIONS.find((o) => o.value === (bp.height ?? 'lg'))?.label} banner
+            {' · '}{slides.length === 1 ? '1 slide' : `${slides.length} slides`}
+            {slides.some((x) => x.coupon_code) ? ` · offers: ${slides.filter((x) => x.coupon_code).map((x) => x.coupon_code).join(', ')}` : ''}
+            {slides.length === 1 && first?.cta_href ? ` · → ${first.cta_href}` : ''}
+          </p>
         )}
       </div>
 
@@ -790,6 +441,8 @@ export default function HomepagePage() {
         Blocks are displayed in order on the homepage. Use ↑↓ to reorder, and Show or Hide to
         turn a block on or off. Changes show on the storefront within a minute.
       </p>
+
+      <AnnouncementBarCard />
 
       {isLoading ? (
         <div className="flex justify-center py-12">
