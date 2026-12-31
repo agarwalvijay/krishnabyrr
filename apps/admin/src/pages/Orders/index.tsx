@@ -353,7 +353,7 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
       <div className="absolute inset-0 bg-black/30" onClick={onClose} />
-      <div className="relative z-50 w-full max-w-xl bg-white shadow-xl overflow-y-auto flex flex-col">
+      <div className="relative z-50 w-full max-w-xl lg:max-w-5xl bg-white shadow-xl overflow-y-auto flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 sticky top-0 bg-white">
           <div>
@@ -392,7 +392,9 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
         )}
 
         {order && (
-          <div className="flex-1 px-5 py-5 space-y-6">
+          <div className="flex-1 px-5 py-5 grid grid-cols-1 lg:grid-cols-2 lg:grid-rows-[auto_1fr] gap-x-8 gap-y-6 items-start">
+            {/* The order: what it comes to and where it goes */}
+            <div className="space-y-6 lg:col-start-1 lg:row-start-1">
             {/* Totals */}
             <section>
               <h3 className="text-sm font-semibold text-kb-charcoal mb-3">Order Summary</h3>
@@ -452,6 +454,10 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
               )}
             </section>
 
+            </div>
+
+            {/* What to do next: payment, status, shipping, notes, cancel */}
+            <div className="space-y-6 lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:border-l lg:border-gray-100 lg:pl-8">
             {/* Capture / Void — only for authorized Razorpay payments */}
             {order.payment_status === 'authorized' && order.razorpay_payment_id && (() => {
               // Razorpay refunds an uncaptured payment 3 days after it was made
@@ -823,6 +829,10 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
               </section>
             )}
 
+            </div>
+
+            {/* Its history: exchanges and the gateway's references */}
+            <div className="space-y-6 lg:col-start-1 lg:row-start-2">
             {/* Exchanges */}
             {order.exchanges.length > 0 && (
               <section>
@@ -1009,12 +1019,13 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
                 </div>
               </section>
             )}
+            </div>
           </div>
         )}
 
         {/* Footer */}
-        <div className="sticky bottom-0 bg-white border-t border-gray-100 px-5 py-4 space-y-2">
-          <div className="flex gap-3">
+        <div className="sticky bottom-0 bg-white border-t border-gray-100 px-5 py-4 flex flex-col lg:flex-row-reverse gap-2 lg:gap-3">
+          <div className="flex gap-3 lg:flex-1">
             <button
               onClick={() => handleSave()}
               disabled={patchMutation.isPending}
@@ -1027,7 +1038,7 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
             </button>
           </div>
           {order && (
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2 lg:flex-1">
               <button
                 onClick={() => downloadPdf(
                   `/admin/orders/${orderId}/label`,
