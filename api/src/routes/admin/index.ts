@@ -17,6 +17,7 @@ import adminDashboardRouter from './dashboard';
 import adminBadgesRouter from './badges';
 import adminWhatsappRouter from './whatsapp';
 import adminWhatsappMessagesRouter from './whatsapp-messages';
+import { refreshAfterChange } from '../../services/storefront-refresh';
 import adminPhotoCalibrationRouter from './photo-calibration';
 
 const router = Router();
@@ -25,12 +26,12 @@ const router = Router();
 router.use('/auth', authRouter);
 
 // Catalog domain — managed by catalog_manager (and super_admin via passthrough)
-router.use('/products',    requireAuth, requireRole('catalog_manager'), adminProductsRouter);
-router.use('/categories',  requireAuth, requireRole('catalog_manager'), adminCategoriesRouter);
-router.use('/tags',        requireAuth, requireRole('catalog_manager'), adminTagsRouter);
-router.use('/tag-groups',  requireAuth, requireRole('catalog_manager'), adminTagGroupsRouter);
-router.use('/collections', requireAuth, requireRole('catalog_manager'), adminCollectionsRouter);
-router.use('/badges',      requireAuth, requireRole('catalog_manager'), adminBadgesRouter);
+router.use('/products',    requireAuth, requireRole('catalog_manager'), refreshAfterChange, adminProductsRouter);
+router.use('/categories',  requireAuth, requireRole('catalog_manager'), refreshAfterChange, adminCategoriesRouter);
+router.use('/tags',        requireAuth, requireRole('catalog_manager'), refreshAfterChange, adminTagsRouter);
+router.use('/tag-groups',  requireAuth, requireRole('catalog_manager'), refreshAfterChange, adminTagGroupsRouter);
+router.use('/collections', requireAuth, requireRole('catalog_manager'), refreshAfterChange, adminCollectionsRouter);
+router.use('/badges',      requireAuth, requireRole('catalog_manager'), refreshAfterChange, adminBadgesRouter);
 router.use('/homepage',    requireAuth, requireRole('catalog_manager'), adminHomepageRouter);
 router.use('/fabric-guides', requireAuth, requireRole('catalog_manager'), adminFabricGuidesRouter);
 // Camera colour calibration — belongs with the catalog since it governs how

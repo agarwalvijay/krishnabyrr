@@ -20,3 +20,27 @@ export async function refreshStorefront(): Promise<boolean> {
     return false;
   }
 }
+
+// Several changes in a row (saving a product sends five requests; an order
+// changes stock on each item) make one refresh, a few seconds after the last,
+// by when their transactions have committed.
+const SOON_MS = 3000;
+let soon: ReturnType<typeof setTimeout> | null = null;
+export function refreshStorefrontSoon(): void {
+  if (process.env.NODE_ENV === 'test') return;
+  if (soon) clearTimeout(soon);
+  soon = setTimeout(() => { soon = null; void refreshStorefront(); }, SOON_MS);
+  soon.unref?.();
+}
+
+/**
+ * Express middleware: after a change that succeeds (anything but GET), ask the
+ * storefront to refresh soon. Product pages are kept for an hour, so without
+ * this a stock or price change took up to an hour to show.
+ */
+export function refreshAfterChange(req: { method: string }, res: { statusCode: number; on: (e: 'finish', f: () => void) => void }, next: () => void): void {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.on('finish', () => { if (res.statusCode < 400) refreshStorefrontSoon(); });
+  }
+  next();
+}

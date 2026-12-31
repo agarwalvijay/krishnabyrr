@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { refreshStorefrontSoon } from './storefront-refresh';
 
 /**
  * Gives back what an order took when it was created: its stock, its coupon use
@@ -43,6 +44,7 @@ export async function releaseOrderHolds(
         'UPDATE products SET stock_qty = $1, updated_at = NOW() WHERE id = $2',
         [qtyAfter, item.product_id],
       );
+      refreshStorefrontSoon(); // a sold-out piece may be back
       await client.query(
         `INSERT INTO inventory_log
            (product_id, change_type, qty_before, qty_change, qty_after, reason, order_id, admin_user_id)

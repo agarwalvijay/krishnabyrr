@@ -12,6 +12,7 @@ import { validateCoupon } from '../services/coupon-engine';
 import { optionalCustomerAuth, requireCustomerAuth } from '../middleware/auth';
 import { notifyNewOrder } from '../services/notifications';
 import { getRazorpay, markRazorpayAuthorized } from '../services/razorpay-orders';
+import { refreshStorefrontSoon } from '../services/storefront-refresh';
 
 // PhonePe payment initiation
 async function initiatePhonePe(params: {
@@ -446,6 +447,7 @@ router.post('/', optionalCustomerAuth, async (req: Request, res: Response, next:
           `UPDATE products SET stock_qty = $1, updated_at = NOW() WHERE id = $2`,
           [qtyAfter, product.id],
         );
+        refreshStorefrontSoon(); // the shop shows the new stock (and Sold Out at 0)
         await client.query(
           `INSERT INTO inventory_log (product_id, change_type, qty_before, qty_change, qty_after, reason, order_id)
            VALUES ($1, 'order_placed', $2, $3, $4, $5, $6)`,
