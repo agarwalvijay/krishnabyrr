@@ -5,7 +5,8 @@ import { requireAuth } from '../../middleware/auth';
 import { pushToCustomer } from '../../services/push';
 import { releaseOrderHolds } from '../../services/order-release';
 import { streamInvoicePdf } from '../../services/invoice-pdf';
-import { streamShippingLabelPdf } from '../../services/shipping-label-pdf';
+import { streamShippingLabelPdf, streamExchangeLabelPdf } from '../../services/shipping-label-pdf';
+import { refreshStorefrontSoon } from '../../services/storefront-refresh';
 import { EXCHANGE_TRANSIT_DAYS, readExchangeText } from '../../services/exchange-text';
 import {
   sendOrderShipped,
@@ -13,9 +14,11 @@ import {
   sendRefundInitiated,
   sendExchangeApproved,
   sendExchangeRejected,
-  sendExchangeCompleted,
   sendExchangeReceived,
+  sendExchangeShipped,
 } from '../../services/whatsapp';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function getRazorpay(): Razorpay | null {
   const keyId     = process.env.RAZORPAY_KEY_ID;
@@ -148,9 +151,15 @@ router.get('/exchanges/:id', requireAuth, async (req, res, next) => {
          er.id, er.exchange_number, er.status, er.reason,
          er.items, er.customer_notes, er.admin_notes,
          er.created_at, er.updated_at,
+         er.received_at, er.shipped_at, er.replacement_items,
+         er.courier_name, er.tracking_number, er.tracking_url, er.refund_amount,
          o.order_number, o.id AS order_id,
          o.line_items AS order_line_items,
          o.shipping_address,
+         o.payment_status AS order_payment_status, o.payment_method AS order_payment_method,
+         o.subtotal AS order_subtotal, o.discount_amount AS order_discount,
+         COALESCE(o.refunded_amount, 0) AS order_refunded,
+         COALESCE(o.captured_amount, o.total) AS order_paid,
          COALESCE(c.name,  (o.shipping_address->>'name'))  AS customer_name,
          COALESCE(c.email, o.guest_email)                  AS customer_email,
          COALESCE(c.phone, (o.shipping_address->>'phone')) AS customer_phone
@@ -164,7 +173,13 @@ router.get('/exchanges/:id', requireAuth, async (req, res, next) => {
       res.status(404).json({ error: { message: 'Exchange not found', code: 'NOT_FOUND' } });
       return;
     }
-    res.json({ data: row });
+    // What is in stock now of each exchanged product: the replacement comes from it.
+    const ids = (row.items as Array<{ product_id: string }>).map((it) => it.product_id);
+    const { rows: stock } = await pool.query(
+      `SELECT id AS product_id, name, sku, stock_qty, status FROM products WHERE id = ANY($1::uuid[])`,
+      [ids],
+    );
+    res.json({ data: { ...row, stock } });
   } catch (err) { next(err); }
 });
 
@@ -330,88 +345,279 @@ router.post('/:id/exchanges', requireAuth, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// PATCH /api/admin/orders/exchanges/:id — update exchange status + admin notes
+// PATCH /api/admin/orders/exchanges/:id — move an exchange on a step, or save
+// notes or a tracking fix. The steps:
+//   requested → approved | rejected
+//   approved  → received (the customer's parcel is back) | refunded | rejected
+//   received  → refunded (no replacement; refund the order first)
+// Shipping the replacement is POST /exchanges/:id/ship.
+const EXCHANGE_FROM: Record<string, string[]> = {
+  approved: ['requested'],
+  rejected: ['requested', 'approved'],
+  received: ['approved'],
+  refunded: ['approved', 'received'],
+};
+
+/** Who to tell about an exchange: the account's phone, else the order's. */
+async function exchangeContact(exchangeId: string) {
+  const { rows: [c] } = await pool.query<{
+    phone: string | null; name: string | null; customer_id: string | null;
+    exchange_number: string; order_number: string;
+  }>(
+    `SELECT COALESCE(c.phone, o.guest_phone, o.shipping_address->>'phone') AS phone,
+            COALESCE(o.shipping_address->>'name', c.name)                AS name,
+            er.customer_id, er.exchange_number, o.order_number
+       FROM exchange_requests er
+       JOIN orders o ON o.id = er.order_id
+       LEFT JOIN customers c ON c.id = er.customer_id
+      WHERE er.id = $1`,
+    [exchangeId],
+  );
+  return c ?? null;
+}
+
 router.patch('/exchanges/:id', requireAuth, async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { status, admin_notes } = req.body as Record<string, unknown>;
-
-    const VALID_STATUS = ['requested', 'approved', 'rejected', 'completed'] as const;
+    const body = req.body as Record<string, unknown>;
+    const { status, admin_notes } = body;
 
     const setClauses = ['updated_at = NOW()'];
     const params: unknown[] = [];
     let i = 1;
+    let fromClause = '';
+    let refundAmount: number | null = null;
 
     if (status !== undefined) {
-      if (!VALID_STATUS.includes(status as typeof VALID_STATUS[number])) {
+      const from = EXCHANGE_FROM[String(status)];
+      if (!from) {
         res.status(422).json({ error: { message: 'Invalid exchange status', code: 'VALIDATION_ERROR' } });
         return;
       }
+      if (status === 'refunded') {
+        refundAmount = Number(body.refund_amount);
+        if (!Number.isFinite(refundAmount) || refundAmount <= 0) {
+          res.status(422).json({ error: { message: 'refund_amount must be a positive number', code: 'VALIDATION_ERROR' } });
+          return;
+        }
+        // The money goes back through the order's refund first, unless the
+        // order was paid outside the site and so was refunded outside it.
+        const { rows: [o] } = await pool.query<{ refunded: string }>(
+          `SELECT COALESCE(o.refunded_amount, 0)::text AS refunded
+             FROM exchange_requests er JOIN orders o ON o.id = er.order_id WHERE er.id = $1`,
+          [id],
+        );
+        if (o && body.refunded_elsewhere !== true && parseFloat(o.refunded) + 0.01 < refundAmount) {
+          res.status(409).json({ error: { message: 'Refund the order first: it shows less refunded than this amount', code: 'NOT_REFUNDED' } });
+          return;
+        }
+        setClauses.push(`refund_amount = $${i}`); params.push(refundAmount); i++;
+      }
+      if (status === 'received') setClauses.push('received_at = NOW()');
       setClauses.push(`status = $${i}`); params.push(status); i++;
+      fromClause = ` AND status = ANY($${i}::text[])`; params.push(from); i++;
     }
     if (admin_notes !== undefined) { setClauses.push(`admin_notes = $${i}`); params.push(admin_notes); i++; }
+    // A tracking fix after shipping: saved, no message sent again.
+    for (const f of ['courier_name', 'tracking_number', 'tracking_url'] as const) {
+      if (body[f] !== undefined) {
+        const v = body[f];
+        setClauses.push(`${f} = $${i}`);
+        params.push(typeof v === 'string' && v.trim() ? v.trim() : null);
+        i++;
+      }
+    }
 
     params.push(id);
     const { rows: [er] } = await pool.query(
-      `UPDATE exchange_requests SET ${setClauses.join(', ')} WHERE id = $${i} RETURNING *`,
+      `UPDATE exchange_requests SET ${setClauses.join(', ')} WHERE id = $${i}${fromClause} RETURNING *`,
       params
     );
     if (!er) {
-      res.status(404).json({ error: { message: 'Exchange request not found', code: 'NOT_FOUND' } });
+      const { rows: [had] } = await pool.query<{ status: string }>('SELECT status FROM exchange_requests WHERE id = $1', [id]);
+      if (had) {
+        res.status(409).json({ error: { message: `This exchange is ${had.status}: it cannot be marked ${String(status)}`, code: 'INVALID_STEP' } });
+      } else {
+        res.status(404).json({ error: { message: 'Exchange request not found', code: 'NOT_FOUND' } });
+      }
       return;
     }
     res.json({ data: er });
 
-    // ── Customer notifications on status change ─────────────────────────────
-    if (status === 'approved' || status === 'rejected' || status === 'completed') {
-      const { rows: [cust] } = await pool.query<{ phone: string | null; name: string }>(
-        `SELECT c.phone, c.name
-           FROM customers c
-           JOIN exchange_requests er ON er.customer_id = c.id
-          WHERE er.id = $1`,
-        [er.id],
-      );
+    // ── Customer notifications on a step ────────────────────────────────────
+    if (status === undefined) return;
+    const who = await exchangeContact(er.id);
+    if (!who) return;
+    if (who.phone) {
+      const name = who.name?.trim() || 'there';
+      if (status === 'approved') {
+        sendExchangeApproved({ phone: who.phone, name, exchangeNumber: er.exchange_number });
+      } else if (status === 'rejected') {
+        sendExchangeRejected({
+          phone: who.phone, name, exchangeNumber: er.exchange_number,
+          adminNotes: typeof admin_notes === 'string' ? admin_notes : undefined,
+        });
+      } else if (status === 'refunded' && refundAmount) {
+        sendRefundInitiated({ phone: who.phone, name, orderNumber: who.order_number, amount: refundAmount });
+      }
+    }
+    const push: Record<string, { title: string; body: string }> = {
+      approved: { title: 'Exchange Approved', body: `Your exchange ${er.exchange_number} has been approved. Please send the item back to us.` },
+      rejected: { title: 'Exchange Update',   body: `We couldn't process exchange ${er.exchange_number}. Tap to see details.` },
+      received: { title: 'Item received',     body: `We have received your item for exchange ${er.exchange_number}. The replacement is next.` },
+      refunded: { title: 'Refund started',    body: `No replacement was available for ${er.exchange_number}, so we have refunded you.` },
+    };
+    const note = push[String(status)];
+    if (who.customer_id && note) {
+      pushToCustomer(who.customer_id, { ...note, data: { url: `/account/orders/${who.order_number}` } }).catch(() => {});
+    }
+  } catch (err) { next(err); }
+});
 
-      if (cust?.phone) {
-        const notesStr = typeof admin_notes === 'string' ? admin_notes : undefined;
-        if (status === 'approved') {
-          sendExchangeApproved({
-            phone:          cust.phone,
-            name:           cust.name,
-            exchangeNumber: er.exchange_number,
-          });
-        } else if (status === 'rejected') {
-          sendExchangeRejected({
-            phone:          cust.phone,
-            name:           cust.name,
-            exchangeNumber: er.exchange_number,
-            adminNotes:     notesStr,
-          });
-        } else if (status === 'completed') {
-          sendExchangeCompleted({
-            phone:          cust.phone,
-            name:           cust.name,
-            exchangeNumber: er.exchange_number,
-          });
-        }
+// POST /api/admin/orders/exchanges/:id/ship — send the replacement, as an
+// order is shipped. Body: { items: [{ product_id, quantity }], courier_name,
+// tracking_number, tracking_url }. Takes the items out of stock (logged as
+// 'exchange_shipped' against the order) and tells the customer.
+router.post('/exchanges/:id/ship', requireAuth, async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const body = req.body as {
+      items?: Array<{ product_id?: string; quantity?: number }>;
+      courier_name?: string; tracking_number?: string; tracking_url?: string;
+    };
+    const items = (body.items ?? []).map((it) => ({ product_id: String(it.product_id ?? ''), quantity: Number(it.quantity) }));
+    if (items.length === 0 || items.some((it) => !UUID_RE.test(it.product_id) || !Number.isInteger(it.quantity) || it.quantity < 1)) {
+      res.status(422).json({ error: { message: 'Choose at least one replacement item, each with a quantity', code: 'VALIDATION_ERROR' } });
+      return;
+    }
+    const clean = (v?: string) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    const courier = clean(body.courier_name);
+    const tracking = clean(body.tracking_number);
+    const trackingUrl = clean(body.tracking_url);
+
+    const client = await pool.connect();
+    let er: Record<string, any> | undefined;
+    try {
+      await client.query('BEGIN');
+      ({ rows: [er] } = await client.query(
+        'SELECT id, exchange_number, status, order_id FROM exchange_requests WHERE id = $1 FOR UPDATE', [id]));
+      if (!er) {
+        await client.query('ROLLBACK');
+        res.status(404).json({ error: { message: 'Exchange request not found', code: 'NOT_FOUND' } });
+        return;
+      }
+      if (er.status !== 'received') {
+        await client.query('ROLLBACK');
+        res.status(409).json({
+          error: {
+            message: er.status === 'approved'
+              ? "Mark the customer's item received first"
+              : `This exchange is ${er.status}: there is nothing to ship`,
+            code: 'INVALID_STEP',
+          },
+        });
+        return;
       }
 
-      const titleMap: Record<string, string> = {
-        approved:  'Exchange Approved',
-        rejected:  'Exchange Update',
-        completed: 'Exchange Complete',
-      };
-      const bodyMap: Record<string, string> = {
-        approved:  `Your exchange ${er.exchange_number} has been approved — we'll be in touch to arrange pickup.`,
-        rejected:  `We couldn't process exchange ${er.exchange_number}. Tap to see details.`,
-        completed: `Exchange ${er.exchange_number} is complete. The replacement has shipped.`,
-      };
-      pushToCustomer(er.customer_id, {
-        title: titleMap[status as string],
-        body:  bodyMap[status as string],
-        data:  { url: '/account/orders' },
+      const sent: Array<{ product_id: string; name: string; sku: string; quantity: number }> = [];
+      for (const it of items) {
+        const { rows: [p] } = await client.query<{ id: string; name: string; sku: string; stock_qty: number }>(
+          'SELECT id, name, sku, stock_qty FROM products WHERE id = $1 FOR UPDATE', [it.product_id]);
+        if (!p) {
+          await client.query('ROLLBACK');
+          res.status(422).json({ error: { message: 'A replacement product no longer exists', code: 'INVALID_ITEM' } });
+          return;
+        }
+        if (p.stock_qty < it.quantity) {
+          await client.query('ROLLBACK');
+          res.status(409).json({
+            error: { message: `Only ${p.stock_qty} of "${p.name}" in stock. Choose another item, or refund instead.`, code: 'OUT_OF_STOCK' },
+          });
+          return;
+        }
+        const after = p.stock_qty - it.quantity;
+        await client.query('UPDATE products SET stock_qty = $1, updated_at = NOW() WHERE id = $2', [after, p.id]);
+        await client.query(
+          `INSERT INTO inventory_log
+             (product_id, change_type, qty_before, qty_change, qty_after, reason, order_id, admin_user_id)
+           VALUES ($1, 'exchange_shipped', $2, $3, $4, $5, $6, $7)`,
+          [p.id, p.stock_qty, -it.quantity, after, `Exchange ${er.exchange_number}: replacement sent`, er.order_id, req.user?.id ?? null],
+        );
+        sent.push({ product_id: p.id, name: p.name, sku: p.sku, quantity: it.quantity });
+      }
+
+      ({ rows: [er] } = await client.query(
+        `UPDATE exchange_requests
+            SET status = 'shipped', shipped_at = NOW(), replacement_items = $1,
+                courier_name = $2, tracking_number = $3, tracking_url = $4, updated_at = NOW()
+          WHERE id = $5
+          RETURNING *`,
+        [JSON.stringify(sent), courier, tracking, trackingUrl, id],
+      ));
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+    if (!er) return;
+
+    refreshStorefrontSoon(); // the last piece may now be sold out
+    res.json({ data: er });
+
+    const who = await exchangeContact(er.id);
+    if (who?.phone) {
+      sendExchangeShipped({
+        phone: who.phone, name: who.name?.trim() || 'there',
+        orderNumber: who.order_number, exchangeNumber: er.exchange_number,
+        courier: courier ?? 'courier', tracking: tracking ?? 'will be shared shortly',
+      });
+    }
+    if (who?.customer_id) {
+      pushToCustomer(who.customer_id, {
+        title: 'Replacement shipped',
+        body:  tracking
+          ? `Your replacement for ${who.order_number} is on its way. Tracking: ${tracking}`
+          : `Your replacement for ${who.order_number} is on its way.`,
+        data:  { url: `/account/orders/${who.order_number}` },
       }).catch(() => {});
     }
+  } catch (err) { next(err); }
+});
+
+// GET /api/admin/orders/exchanges/:id/label?items=<product id>:<qty>,…
+// The replacement's label. Once shipped it lists what was sent; before that,
+// the items given (the panel's choice), else the items being exchanged.
+router.get('/exchanges/:id/label', requireAuth, async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { rows: [er] } = await pool.query<{
+      items: Array<{ product_id: string; quantity: number }>;
+      replacement_items: Array<{ name: string; sku: string; quantity: number }> | null;
+    }>('SELECT items, replacement_items FROM exchange_requests WHERE id = $1', [id]);
+    if (!er) {
+      res.status(404).json({ error: { message: 'Exchange request not found', code: 'NOT_FOUND' } });
+      return;
+    }
+    let lines = er.replacement_items;
+    if (!lines) {
+      const wanted = String(req.query.items ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+        .map((s) => {
+          const [pid, q] = s.split(':');
+          return { product_id: pid, quantity: Math.max(1, parseInt(q, 10) || 1) };
+        });
+      const pick = wanted.length ? wanted : er.items;
+      const { rows: prods } = await pool.query<{ id: string; name: string; sku: string }>(
+        'SELECT id, name, sku FROM products WHERE id = ANY($1::uuid[])',
+        [pick.map((p) => p.product_id).filter((x) => UUID_RE.test(x))]);
+      const byId = new Map(prods.map((p) => [p.id, p]));
+      lines = pick.flatMap((p) => {
+        const prod = byId.get(p.product_id);
+        return prod ? [{ name: prod.name, sku: prod.sku, quantity: p.quantity }] : [];
+      });
+    }
+    await streamExchangeLabelPdf(id, lines, res);
   } catch (err) { next(err); }
 });
 

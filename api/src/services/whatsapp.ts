@@ -405,6 +405,27 @@ export function sendOrderShipped(params: {
   );
 }
 
+/**
+ * An exchange's replacement is on its way. Uses kb_order_shipped, so it reads
+ * "Your order KB-000002 (replacement) has been shipped via DTDC. Tracking: …".
+ * Kept under the exchange number so the admin shows it with the exchange.
+ */
+export function sendExchangeShipped(params: {
+  phone:          string;
+  name:           string;
+  orderNumber:    string;
+  exchangeNumber: string;
+  courier:        string;
+  tracking:       string;
+}): void {
+  send(
+    params.phone,
+    'kb_order_shipped',
+    [{ type: 'body', parameters: [txt(params.name), txt(`${params.orderNumber} (replacement)`), txt(params.courier), txt(params.tracking)] }],
+    { exchange_number: params.exchangeNumber },
+  );
+}
+
 export type CancelledPayment = 'refunded' | 'hold_released' | 'paid_no_refund' | 'not_paid';
 
 /**

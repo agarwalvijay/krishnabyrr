@@ -5,10 +5,11 @@ import AdminLayout from '../../components/Layout/AdminLayout';
 import { api } from '../../lib/api';
 import { useDebounce } from '../../lib/hooks';
 import { reasonLabel, useExchangeReasons } from '../../lib/exchangeReasons';
+import { ExchangeSteps, RefundPanel, ShippedPanel, ShipReplacementPanel, type ShipExchange } from './ShipReplacement';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-type ExchangeStatus = 'requested' | 'approved' | 'rejected' | 'completed';
+type ExchangeStatus = 'requested' | 'approved' | 'received' | 'shipped' | 'refunded' | 'rejected' | 'completed';
 
 interface ExchangeRow {
   id:               string;
@@ -24,9 +25,7 @@ interface ExchangeRow {
   customer_email:   string;
 }
 
-interface ExchangeDetail extends ExchangeRow {
-  items:              Array<{ product_id: string; quantity: number }>;
-  order_line_items:   Array<{ product_id: string; name: string; sku: string; quantity: number; line_total: number }>;
+interface ExchangeDetail extends ExchangeRow, Omit<ShipExchange, keyof ExchangeRow> {
   customer_name:      string | null;
   customer_phone:     string | null;
   shipping_address:   { name: string; line1: string; city: string; state: string; pincode: string; phone: string };
@@ -42,7 +41,6 @@ const REJECTION_REASONS: Array<{ value: string; label: string }> = [
   { value: 'used',              label: 'Item shows signs of use' },
   { value: 'window',            label: 'Outside exchange window' },
   { value: 'packaging',         label: 'Not in original packaging or tags missing' },
-  { value: 'sale',              label: 'Sale items not eligible for exchange' },
   { value: 'damaged_in_return', label: 'Item damaged in return shipping' },
   { value: 'other',             label: 'Other (specify)' },
 ];
@@ -51,23 +49,35 @@ const REJECTION_TEXT: Record<string, string> = {
   used:               'Item shows signs of use',
   window:             'Outside the exchange window',
   packaging:          'Not in original packaging or tags missing',
-  sale:               'Sale items are not eligible for exchange',
   damaged_in_return:  'Item was damaged in return shipping',
 };
 
 const STATUS_COLORS: Record<ExchangeStatus, string> = {
   requested:  'bg-amber-50 text-amber-700',
   approved:   'bg-blue-50 text-blue-700',
+  received:   'bg-teal-50 text-teal-700',
+  shipped:    'bg-green-50 text-green-700',
+  refunded:   'bg-purple-50 text-purple-700',
   rejected:   'bg-red-50 text-red-700',
   completed:  'bg-green-50 text-green-700',
+};
+
+const STATUS_LABELS: Record<ExchangeStatus, string> = {
+  requested:  'Requested',
+  approved:   'Awaiting item',
+  received:   'Item received',
+  shipped:    'Replacement shipped',
+  refunded:   'Refunded',
+  rejected:   'Rejected',
+  completed:  'Completed',
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function StatusBadge({ status }: { status: ExchangeStatus }) {
   return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${STATUS_COLORS[status]}`}>
-      {status}
+    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap ${STATUS_COLORS[status] ?? 'bg-gray-50 text-gray-600'}`}>
+      {STATUS_LABELS[status] ?? status}
     </span>
   );
 }
@@ -87,6 +97,7 @@ function ExchangeDetailPanel({ exchangeId, onClose }: { exchangeId: string; onCl
   const [showRejectForm, setShowRejectForm] = useState(false);
   const [rejectReason, setRejectReason] = useState<string>(REJECTION_REASONS[0].value);
   const [rejectOtherText, setRejectOtherText] = useState('');
+  const [refunding, setRefunding] = useState(false);
 
   const { data, isLoading } = useQuery<{ data: ExchangeDetail }>({
     queryKey: ['admin-exchange', exchangeId],
@@ -106,7 +117,7 @@ function ExchangeDetailPanel({ exchangeId, onClose }: { exchangeId: string; onCl
       toast.success(
         newStatus === 'approved'  ? 'Exchange approved' :
         newStatus === 'rejected'  ? 'Exchange rejected' :
-        newStatus === 'completed' ? 'Exchange marked complete' :
+        newStatus === 'received'  ? 'Item marked received. Ship the replacement next.' :
         'Exchange updated'
       );
       setShowRejectForm(false);
@@ -178,9 +189,12 @@ function ExchangeDetailPanel({ exchangeId, onClose }: { exchangeId: string; onCl
           <div className="flex-1 px-5 py-5 space-y-6">
 
             {/* Status */}
-            <section className="flex items-center gap-3">
-              <span className="text-sm text-kb-muted">Status:</span>
-              <StatusBadge status={ex.status} />
+            <section className="space-y-3">
+              <div className="flex items-center gap-3">
+                <span className="text-sm text-kb-muted">Status:</span>
+                <StatusBadge status={ex.status} />
+              </div>
+              <ExchangeSteps ex={ex} />
             </section>
 
             {/* Customer */}
@@ -295,25 +309,43 @@ function ExchangeDetailPanel({ exchangeId, onClose }: { exchangeId: string; onCl
               </section>
             )}
 
-            {ex.status === 'approved' && (
+            {ex.status === 'approved' && !refunding && (
               <section className="border-t border-gray-100 pt-5">
                 <p className="text-xs text-kb-muted mb-3">
-                  Customer has been notified to ship the item within 2 days. Mark complete once the replacement has been dispatched.
+                  The customer has been asked to send the item back within 2 days. When their parcel arrives and you have
+                  checked the item, mark it received; then ship the replacement.
                 </p>
-                <button
-                  onClick={() => patchMutation.mutate({ status: 'completed' })}
-                  disabled={patchMutation.isPending}
-                  className="px-4 py-2 rounded-md bg-green-600 text-white text-sm font-medium hover:bg-green-700 disabled:opacity-50"
-                >
-                  {patchMutation.isPending ? 'Working…' : 'Mark Completed'}
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    onClick={() => patchMutation.mutate({ status: 'received' })}
+                    disabled={patchMutation.isPending}
+                    className="px-4 py-2 rounded-md bg-kb-teal text-white text-sm font-medium hover:opacity-90 disabled:opacity-50"
+                  >
+                    {patchMutation.isPending ? 'Working…' : 'Item received'}
+                  </button>
+                  <button onClick={() => setRefunding(true)} className="ml-auto px-3 py-2 text-sm text-purple-700 hover:underline">
+                    No replacement: refund
+                  </button>
+                </div>
               </section>
             )}
 
-            {(ex.status === 'rejected' || ex.status === 'completed') && (
+            {ex.status === 'received' && !refunding && (
+              <ShipReplacementPanel ex={ex} onRefund={() => setRefunding(true)} />
+            )}
+
+            {(ex.status === 'approved' || ex.status === 'received') && refunding && (
+              <RefundPanel ex={ex} onCancel={() => setRefunding(false)} />
+            )}
+
+            {ex.status === 'shipped' && <ShippedPanel ex={ex} />}
+
+            {(ex.status === 'rejected' || ex.status === 'completed' || ex.status === 'refunded') && (
               <section className="border-t border-gray-100 pt-5">
                 <p className="text-xs text-kb-muted">
-                  This exchange is in a final state. {ex.status === 'completed' ? 'Replacement has been dispatched.' : 'Customer has been notified of the rejection.'}
+                  {ex.status === 'completed' && 'Completed: the replacement was dispatched.'}
+                  {ex.status === 'rejected' && 'Rejected: the customer has been told why.'}
+                  {ex.status === 'refunded' && `Refunded ₹${Number(ex.refund_amount ?? 0).toLocaleString('en-IN')} instead of a replacement. The customer has been told.`}
                 </p>
               </section>
             )}
@@ -402,9 +434,12 @@ export default function ExchangesPage() {
         >
           <option value="">All statuses</option>
           <option value="requested">Requested</option>
-          <option value="approved">Approved</option>
+          <option value="approved">Awaiting item</option>
+          <option value="received">Item received</option>
+          <option value="shipped">Replacement shipped</option>
+          <option value="refunded">Refunded</option>
           <option value="rejected">Rejected</option>
-          <option value="completed">Completed</option>
+          <option value="completed">Completed (older)</option>
         </select>
         {isFetching && !isLoading && (
           <div className="w-3.5 h-3.5 border-2 border-kb-teal border-t-transparent rounded-full animate-spin" />

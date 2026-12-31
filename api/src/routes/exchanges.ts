@@ -200,6 +200,8 @@ router.get('/', requireCustomerAuth, async (req, res, next) => {
       `SELECT
          er.id, er.exchange_number, er.status, er.reason,
          er.customer_notes, er.items, er.created_at, er.updated_at,
+         er.received_at, er.shipped_at, er.replacement_items,
+         er.courier_name, er.tracking_number, er.tracking_url, er.refund_amount,
          o.order_number, o.total, o.line_items AS order_line_items
        FROM exchange_requests er
        JOIN orders o ON o.id = er.order_id

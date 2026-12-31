@@ -68,6 +68,45 @@ export async function streamShippingLabelPdf(orderIds: string[], res: Response):
     return ai - bi;
   });
 
+  const filename = orders.length === 1
+    ? `label-${orders[0].order_number}.pdf`
+    : `labels-${orders.length}-orders.pdf`;
+  await writeLabels(orders, filename, res);
+  return true;
+}
+
+/**
+ * The label for an exchange's replacement: the order's address, the exchange
+ * number where the order number goes, and the replacement items on the slip.
+ * Marked prepaid: the replacement costs the customer nothing.
+ */
+export async function streamExchangeLabelPdf(
+  exchangeId: string,
+  items: Array<{ name: string; sku: string; quantity: number }>,
+  res: Response,
+): Promise<boolean> {
+  const { rows: [row] } = await pool.query(
+    `SELECT o.*, er.exchange_number,
+            COALESCE(c.name, (o.shipping_address->>'name')) AS customer_name_db
+       FROM exchange_requests er
+       JOIN orders o ON o.id = er.order_id
+       LEFT JOIN customers c ON c.id = o.customer_id
+      WHERE er.id = $1`,
+    [exchangeId],
+  );
+  if (!row) return false;
+  const page = {
+    ...row,
+    order_number:   row.exchange_number,
+    line_items:     items,
+    payment_status: 'paid',
+    admin_notes:    `Replacement for order ${row.order_number}.`,
+  };
+  await writeLabels([page], `label-${row.exchange_number}.pdf`, res);
+  return true;
+}
+
+async function writeLabels(pages: Array<Record<string, any>>, filename: string, res: Response): Promise<void> {
   // ── Load merchant info from settings ───────────────────────────────────────
   const { rows: settingRows } = await pool.query<{ key: string; value: unknown }>(
     `SELECT key, value FROM settings
@@ -84,9 +123,6 @@ export async function streamShippingLabelPdf(orderIds: string[], res: Response):
 
   // ── Build PDF ──────────────────────────────────────────────────────────────
   const doc = new PDFDocument({ margin: 50, size: 'A4' });
-  const filename = orders.length === 1
-    ? `label-${orders[0].order_number}.pdf`
-    : `labels-${orders.length}-orders.pdf`;
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   doc.pipe(res);
@@ -98,7 +134,7 @@ export async function streamShippingLabelPdf(orderIds: string[], res: Response):
   const RIGHT = 545;
   const WIDTH = RIGHT - LEFT;
 
-  orders.forEach((order, idx) => {
+  pages.forEach((order, idx) => {
     if (idx > 0) doc.addPage();
     drawLabelPage(doc, order, {
       merchantName, merchantAddress, supportEmail, storePhone,
@@ -107,7 +143,6 @@ export async function streamShippingLabelPdf(orderIds: string[], res: Response):
   });
 
   doc.end();
-  return true;
 }
 
 interface DrawOpts {

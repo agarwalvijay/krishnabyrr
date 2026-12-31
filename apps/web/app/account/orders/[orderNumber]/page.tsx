@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import AccountLayout from '@/components/account/AccountLayout';
+import OrderExchanges from '@/components/account/OrderExchanges';
 import { apiClient, formatINR } from '@/lib/api';
 
 interface LineItem {
@@ -236,6 +237,8 @@ export default function OrderDetailPage() {
               </div>
             </div>
           )}
+
+          <OrderExchanges orderNumber={order.order_number} />
 
           {/* Exchange eligibility */}
           {order.exchange_eligible_until && (

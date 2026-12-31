@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import AdminLayout from '../../components/Layout/AdminLayout';
 import { api, imageUrl } from '../../lib/api';
+import { COURIERS, DEFAULT_COURIER, courierLink, downloadPdf } from '../../lib/shipping';
 import { WaMessageList } from '../../components/WhatsAppMessages';
 import { useExchangeReasons } from '../../lib/exchangeReasons';
 import { useDebounce } from '../../lib/hooks';
@@ -195,33 +196,6 @@ function IdRow({ label, value, href }: { label: string; value: string; href?: st
       )}
     </div>
   );
-}
-
-// ── Couriers ──────────────────────────────────────────────────────────────────
-
-/**
- * Couriers in the picker, with the customer's tracking link for a tracking
- * number. Links checked 30 Dec 2026: Delhivery, Blue Dart, Shiprocket and
- * Ekart take the number in the address; DTDC and Xpressbees open their
- * tracking page with it (it may need entering again there); India Post has
- * no direct link, so none is made. DTDC, the shop's usual courier, is first
- * and is chosen for an order that has no courier or tracking number yet.
- */
-const COURIERS: Array<{ name: string; link?: (n: string) => string }> = [
-  { name: 'DTDC',       link: (n) => `https://www.dtdc.com/track-your-shipment/?awb=${n}` },
-  { name: 'Delhivery',  link: (n) => `https://www.delhivery.com/track-v2/package/${n}` },
-  { name: 'Blue Dart',  link: (n) => `https://www.bluedart.com/web/guest/trackdartresult?trackFor=0&trackNo=${n}` },
-  { name: 'Shiprocket', link: (n) => `https://shiprocket.co/tracking/${n}` },
-  { name: 'Xpressbees', link: (n) => `https://www.xpressbees.com/shipment/tracking?awbNo=${n}` },
-  { name: 'Ekart',      link: (n) => `https://ekartlogistics.com/ekartlogistics-web/shipmenttrack/${n}` },
-  { name: 'India Post' },
-];
-const DEFAULT_COURIER = 'DTDC';
-
-function courierLink(courier: string, number: string): string {
-  const c = COURIERS.find((x) => x.name === courier);
-  const n = number.trim();
-  return c?.link && n ? c.link(encodeURIComponent(n)) : '';
 }
 
 /** What was bought: photo, name, SKU, quantity and price. */
@@ -1150,20 +1124,6 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
 // ── PDF download helper ───────────────────────────────────────────────────────
 // Shared by the invoice and shipping-label buttons. Both endpoints stream a PDF
 // blob, so the only thing that varies is the URL and the suggested filename.
-async function downloadPdf(url: string, filename: string, errorMsg: string): Promise<void> {
-  try {
-    const resp = await api.get(url, { responseType: 'blob' });
-    const objectUrl = URL.createObjectURL(new Blob([resp.data as BlobPart], { type: 'application/pdf' }));
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(objectUrl);
-  } catch {
-    toast.error(errorMsg);
-  }
-}
-
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
 export default function OrdersPage() {
