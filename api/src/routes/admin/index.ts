@@ -14,6 +14,7 @@ import adminFabricGuidesRouter from './fabric-guides';
 import adminRevalidateRouter from './revalidate';
 import adminCustomersRouter from './customers';
 import adminDashboardRouter from './dashboard';
+import adminAccountsRouter from './accounts';
 import adminBadgesRouter from './badges';
 import adminWhatsappRouter from './whatsapp';
 import adminWhatsappMessagesRouter from './whatsapp-messages';
@@ -47,6 +48,8 @@ router.use('/whatsapp-messages', requireAuth, requireRole('order_manager'), admi
 
 // Cross-cutting endpoints — read-only or shared utilities
 router.use('/dashboard',        requireAuth, adminDashboardRouter);
+// Money and GST: the owner's (super admin) only.
+router.use('/accounts',         requireAuth, requireRole(), adminAccountsRouter);
 router.use('/revalidate-cache', requireAuth, adminRevalidateRouter);
 
 // Site settings + WhatsApp token — only super_admin (no role passes the empty allow-list)

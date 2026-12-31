@@ -15,6 +15,7 @@ import HomepagePage from './pages/Homepage';
 import CustomersPage from './pages/Customers';
 import WhatsAppPage from './pages/WhatsApp';
 import DashboardPage from './pages/Dashboard';
+import AccountsPage from './pages/Accounts';
 import BadgesPage from './pages/Badges';
 import FabricGuidesPage from './pages/FabricGuides';
 import GuideForm from './pages/FabricGuides/GuideForm';
@@ -61,6 +62,7 @@ export default function App() {
       <Route path="/tags" element={<ProtectedRoute><TagsPage /></ProtectedRoute>} />
       <Route path="/collections" element={<ProtectedRoute><CollectionsPage /></ProtectedRoute>} />
       <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
+      <Route path="/accounts" element={<ProtectedRoute><AccountsPage /></ProtectedRoute>} />
       <Route path="/orders" element={<ProtectedRoute><OrdersPage /></ProtectedRoute>} />
       <Route path="/exchanges" element={<ProtectedRoute><ExchangesPage /></ProtectedRoute>} />
       <Route path="/coupons" element={<ProtectedRoute><CouponsPage /></ProtectedRoute>} />

@@ -94,6 +94,11 @@ const Icons = {
         d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
     </svg>
   ),
+  accounts: (
+    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 7h6m-6 4h6m-6 4h3M5 3h14a1 1 0 011 1v17l-3-2-3 2-3-2-3 2-3-2V4a1 1 0 011-1z" />
+    </svg>
+  ),
   menu: (
     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6h16M4 12h16M4 18h16" />
@@ -106,6 +111,7 @@ const Icons = {
 const NAV_SECTIONS = [
   [
     { label: 'Dashboard',   path: '/dashboard',   icon: Icons.dashboard },
+    { label: 'Accounts',    path: '/accounts',    icon: Icons.accounts },
   ],
   [
     { label: 'Orders',      path: '/orders',      icon: Icons.orders },
@@ -209,7 +215,7 @@ export default function AdminLayout({ title, action, children }: AdminLayoutProp
         <nav className="flex-1 overflow-y-auto px-3 py-4">
           {NAV_SECTIONS.map((section, i) => (
           <div key={i} className={i > 0 ? 'mt-2 pt-2 border-t border-gray-100 space-y-0.5' : 'space-y-0.5'}>
-          {section.map(({ label, path, icon }) => {
+          {section.filter(({ path }) => path !== '/accounts' || user?.role === 'super_admin').map(({ label, path, icon }) => {
             // A page's own sub-pages (/products/new, /fabric-guides/:id/edit) highlight it too
             const isActive = location.pathname === path || location.pathname.startsWith(`${path}/`);
 

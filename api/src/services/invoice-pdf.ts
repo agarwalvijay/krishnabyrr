@@ -13,9 +13,10 @@
  *   - true  if the PDF was written
  *   - false if the order was not found (caller should set 404)
  *
- * GST handling: product prices are GST-inclusive. The invoice extracts the
- * taxable + GST portions from each line at its own gst_rate, aggregates by rate,
- * and splits into CGST+SGST (intra-state) or IGST (inter-state) based on the
+ * GST handling: product prices are GST-inclusive. GST is worked out by
+ * services/gst.ts, as the accounting reports do: on what was paid for each
+ * item after its share of any discount, plus shipping at the main item's
+ * rate; split into CGST+SGST (intra-state) or IGST (inter-state) based on the
  * merchant_state setting vs the shipping address state.
  */
 
@@ -23,6 +24,7 @@ import type { Response } from 'express';
 import PDFDocument from 'pdfkit';
 import pool from '../db/client';
 import { drawLogo } from './pdf-logo';
+import { orderTaxLines } from './gst';
 
 interface LineItem {
   name:           string;
@@ -55,8 +57,9 @@ export async function streamInvoicePdf(orderId: string, res: Response): Promise<
 
   const addr      = order.shipping_address as Record<string, string>;
   const lineItems = order.line_items as LineItem[];
+  // The invoice date is the order's date in India, as the GST reports count it.
   const orderDate = new Date(order.created_at).toLocaleDateString('en-IN', {
-    day: 'numeric', month: 'long', year: 'numeric',
+    day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata',
   });
 
   // ── Load merchant info from settings ───────────────────────────────────────
@@ -79,24 +82,19 @@ export async function streamInvoicePdf(orderId: string, res: Response): Promise<
   const isIntraState = !!merchantState
     && buyerState.toLowerCase() === merchantState.toLowerCase();
 
-  // Per-line tax breakdown (legacy fallback for orders missing taxable_amount)
-  function lineTax(item: LineItem) {
-    if (item.taxable_amount != null && item.gst_amount != null) {
-      return { taxable: item.taxable_amount, gst: item.gst_amount };
-    }
-    const rate    = item.gst_rate || 0;
-    const taxable = item.line_total / (1 + rate / 100);
-    return { taxable, gst: item.line_total - taxable };
-  }
+  // GST on what was actually paid: goods lines (in line_items order) after
+  // the discount, then shipping if charged.
+  const taxLines   = orderTaxLines(order);
+  const goodsLines = taxLines.filter((l) => !l.shipping);
+  const hasDiscount = parseFloat(order.discount_amount) > 0;
 
   // Aggregate per GST rate
   const taxByRate = new Map<number, { taxable: number; gst: number }>();
-  for (const item of lineItems) {
-    const { taxable, gst } = lineTax(item);
-    const bucket = taxByRate.get(item.gst_rate) ?? { taxable: 0, gst: 0 };
-    bucket.taxable += taxable;
-    bucket.gst     += gst;
-    taxByRate.set(item.gst_rate, bucket);
+  for (const l of taxLines) {
+    const bucket = taxByRate.get(l.rate) ?? { taxable: 0, gst: 0 };
+    bucket.taxable += l.taxable;
+    bucket.gst     += l.tax;
+    taxByRate.set(l.rate, bucket);
   }
 
   // ── Build PDF ──────────────────────────────────────────────────────────────
@@ -194,8 +192,9 @@ export async function streamInvoicePdf(orderId: string, res: Response): Promise<
   doc.moveTo(LEFT, y).lineTo(RIGHT, y).strokeColor('#E5E5E5').lineWidth(0.5).stroke();
   y += 8;
 
-  for (const item of lineItems) {
-    const { taxable, gst } = lineTax(item);
+  for (const [idx, item] of lineItems.entries()) {
+    const taxable = goodsLines[idx]?.taxable ?? 0;
+    const gst     = goodsLines[idx]?.tax ?? 0;
 
     // Measure the actual rendered height of the product name so the SKU
     // subtitle doesn't overlap when the name wraps to 2+ lines.
@@ -229,21 +228,9 @@ export async function streamInvoicePdf(orderId: string, res: Response): Promise<
   const taxableSubtotal = Array.from(taxByRate.values()).reduce((s, b) => s + b.taxable, 0);
 
   const sumRows: Array<[string, string, boolean?]> = [];
-  sumRows.push(['Taxable value', `Rs. ${fmt(taxableSubtotal)}`]);
-
-  const rates = Array.from(taxByRate.keys()).sort((a, b) => a - b);
-  for (const rate of rates) {
-    const { gst } = taxByRate.get(rate)!;
-    if (isIntraState) {
-      const half = gst / 2;
-      sumRows.push([`CGST @ ${rate / 2}%`, `Rs. ${fmt(half)}`]);
-      sumRows.push([`SGST @ ${rate / 2}%`, `Rs. ${fmt(half)}`]);
-    } else {
-      sumRows.push([`IGST @ ${rate}%`, `Rs. ${fmt(gst)}`]);
-    }
-  }
-
-  if (parseFloat(order.discount_amount) > 0) {
+  const itemsTotal = lineItems.reduce((sum, it) => sum + Number(it.line_total ?? 0), 0);
+  sumRows.push(['Items', `Rs. ${fmt(itemsTotal)}`]);
+  if (hasDiscount) {
     sumRows.push([
       `Discount${order.coupon_code ? ` (${order.coupon_code})` : ''}`,
       `-Rs. ${fmt(order.discount_amount)}`,
@@ -254,6 +241,20 @@ export async function streamInvoicePdf(orderId: string, res: Response): Promise<
     parseFloat(order.shipping_amount) === 0 ? 'Free' : `Rs. ${fmt(order.shipping_amount)}`,
   ]);
   sumRows.push(['Total', `Rs. ${fmt(order.total)}`, true]);
+
+  // The GST inside the total
+  sumRows.push(['Taxable value', `Rs. ${fmt(taxableSubtotal)}`]);
+  const rates = Array.from(taxByRate.keys()).sort((a, b) => a - b);
+  for (const rate of rates) {
+    const { gst } = taxByRate.get(rate)!;
+    if (isIntraState) {
+      const half = gst / 2;
+      sumRows.push([`CGST @ ${rate / 2}% (included)`, `Rs. ${fmt(half)}`]);
+      sumRows.push([`SGST @ ${rate / 2}% (included)`, `Rs. ${fmt(half)}`]);
+    } else {
+      sumRows.push([`IGST @ ${rate}% (included)`, `Rs. ${fmt(gst)}`]);
+    }
+  }
 
   for (const [label, value, bold] of sumRows) {
     if (bold) {
@@ -276,8 +277,13 @@ export async function streamInvoicePdf(orderId: string, res: Response): Promise<
     : merchantState
     ? `Inter-state supply (seller in ${merchantState}, buyer in ${buyerState || '—'}). IGST applied.`
     : 'Place of supply: see Bill/Ship To. Set merchant_state in Settings to enable CGST/SGST/IGST split.';
-  doc.fontSize(8).font('Helvetica').fillColor(MUTED).text(supplyNote, LEFT, y, { width: WIDTH });
-  y += 16;
+  const taxNote = [
+    supplyNote,
+    hasDiscount ? 'Taxable value and GST for each item are after its share of the discount.' : '',
+    parseFloat(order.shipping_amount) > 0 ? 'Shipping is taxed at the rate of the main item.' : '',
+  ].filter(Boolean).join(' ');
+  doc.fontSize(8).font('Helvetica').fillColor(MUTED).text(taxNote, LEFT, y, { width: WIDTH });
+  y = Math.max(y + 16, doc.y + 6);
 
   if (!merchantGstin) {
     doc.fontSize(8).font('Helvetica-Oblique').fillColor('#B26500')
