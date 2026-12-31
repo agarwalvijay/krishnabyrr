@@ -595,19 +595,8 @@ router.post('/:id/images', requireAuth, upload.single('image'), async (req, res,
       return;
     }
 
-    // Is this the first image?
-    const { rows: [{ count }] } = await pool.query<{ count: string }>(
-      'SELECT COUNT(*) AS count FROM product_images WHERE product_id = $1',
-      [id]
-    );
-    const isPrimary = parseInt(count, 10) === 0;
-
-    // Display order = current max + 1
-    const { rows: [{ max_order }] } = await pool.query<{ max_order: string | null }>(
-      'SELECT MAX(display_order) AS max_order FROM product_images WHERE product_id = $1',
-      [id]
-    );
-    const displayOrder = max_order ? parseInt(max_order, 10) + 1 : 0;
+    // The photo's place and whether it is the main one are worked out when it
+    // is saved (below), not now: several uploads, and deletes, run at once.
 
     // Three independent steps.
     //
@@ -713,11 +702,28 @@ router.post('/:id/images', requireAuth, upload.single('image'), async (req, res,
     const gcsPath = outputPath;
     const altText = req.body.alt_text ?? null;
 
-    const { rows: [image] } = await pool.query(
-      `INSERT INTO product_images (product_id, gcs_path, alt_text, display_order, is_primary)
-       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-      [id, gcsPath, altText, displayOrder, isPrimary]
-    );
+    // Last in order; the main photo if the product has none. Locking the
+    // product makes uploads and deletes for it take turns.
+    const client = await pool.connect();
+    let image;
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT 1 FROM products WHERE id = $1 FOR UPDATE', [id]);
+      ({ rows: [image] } = await client.query(
+        `INSERT INTO product_images (product_id, gcs_path, alt_text, display_order, is_primary)
+         SELECT $1, $2, $3,
+                COALESCE((SELECT MAX(display_order) + 1 FROM product_images WHERE product_id = $1), 0),
+                NOT EXISTS (SELECT 1 FROM product_images WHERE product_id = $1 AND is_primary)
+         RETURNING *`,
+        [id, gcsPath, altText]
+      ));
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
 
     // Return full image list
     const { rows: images } = await pool.query(
@@ -750,26 +756,40 @@ router.delete('/:id/images/:imageId', requireAuth, async (req, res, next) => {
   try {
     const { id, imageId } = req.params;
 
-    const { rows: [img] } = await pool.query(
-      'DELETE FROM product_images WHERE id = $1 AND product_id = $2 RETURNING *',
-      [imageId, id]
-    );
+    // Locked like an upload, so a photo arriving meanwhile cannot leave the
+    // product without a main photo.
+    const client = await pool.connect();
+    let img;
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT 1 FROM products WHERE id = $1 FOR UPDATE', [id]);
+      ({ rows: [img] } = await client.query(
+        'DELETE FROM product_images WHERE id = $1 AND product_id = $2 RETURNING *',
+        [imageId, id]
+      ));
+      if (img) {
+        // No main photo left: the first remaining one becomes it.
+        await client.query(
+          `UPDATE product_images SET is_primary = true
+           WHERE id = (
+             SELECT id FROM product_images
+             WHERE product_id = $1
+             ORDER BY display_order, created_at LIMIT 1
+           )
+           AND NOT EXISTS (SELECT 1 FROM product_images WHERE product_id = $1 AND is_primary)`,
+          [id]
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
     if (!img) {
       res.status(404).json({ error: { message: 'Image not found', code: 'NOT_FOUND' } });
       return;
-    }
-
-    // If deleted image was primary, promote the next one
-    if (img.is_primary) {
-      await pool.query(
-        `UPDATE product_images SET is_primary = true
-         WHERE id = (
-           SELECT id FROM product_images
-           WHERE product_id = $1
-           ORDER BY display_order LIMIT 1
-         )`,
-        [id]
-      );
     }
 
     // Try to delete the file from disk (best-effort)

@@ -406,6 +406,12 @@ function ImageGrid({
   };
 
   const handleDragStart = (id: string) => setDragId(id);
+  // The main photo is the first one: moving a photo to the front makes it the main one.
+  const makeMain = (imgId: string) => {
+    const sorted = [...images].sort((a, b) => a.display_order - b.display_order);
+    const rest = sorted.filter((i) => i.id !== imgId);
+    reorderMutation.mutate([imgId, ...rest.map((i) => i.id)].map((id, idx) => ({ id, display_order: idx })));
+  };
   const handleDrop = (targetId: string) => {
     if (!dragId || dragId === targetId) return;
     const sorted = [...images].sort((a, b) => a.display_order - b.display_order);
@@ -606,11 +612,17 @@ function ImageGrid({
                   </svg>
                 </div>
               )}
-              {img.is_primary && (
+              {img.is_primary ? (
                 <span className="absolute top-1 left-1 text-xs px-1.5 py-0.5 rounded font-medium text-white"
                   style={{ background: 'var(--kb-teal)' }}>
-                  Primary
+                  Main photo
                 </span>
+              ) : (
+                <button type="button" onClick={() => makeMain(img.id)} disabled={reorderMutation.isPending}
+                  className="absolute bottom-1 left-1 right-1 text-xs px-1.5 py-1 rounded font-medium bg-white/95 text-kb-teal
+                    opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity hover:bg-white">
+                  Make main photo
+                </button>
               )}
               <button
                 onClick={() => {

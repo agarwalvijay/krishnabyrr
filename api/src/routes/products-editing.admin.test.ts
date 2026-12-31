@@ -226,6 +226,44 @@ describe('PATCH /api/admin/products/:id/images/:imageId', () => {
   });
 });
 
+describe('main photo while photos are added and removed at once', () => {
+  const photo = () => import('sharp').then(({ default: sharp }) =>
+    sharp({ create: { width: 64, height: 80, channels: 3, background: '#7a5' } }).jpeg().toBuffer());
+  const upload = (id: string, buf: Buffer) => request(app).post(`/api/admin/products/${id}/images`).set(auth())
+    .field('brand_stamp', 'false').attach('image', buf, 'p.jpg');
+  const photos = async (id: string) => (await testPool.query<{ id: string; display_order: number; is_primary: boolean; gcs_path: string }>(
+    'SELECT id, display_order, is_primary, gcs_path FROM product_images WHERE product_id = $1 ORDER BY display_order', [id])).rows;
+
+  test('replacing every photo at once leaves one main photo and a clean order', async () => {
+    const p = (await create({ name: 'Main Photo Race' })).body.data;
+    const buf = await photo();
+    for (let i = 0; i < 3; i++) expect((await upload(p.id, buf)).status).toBe(201);
+    const old = await photos(p.id);
+    // Delete the old photos and upload four new ones, all at the same time.
+    const res = await Promise.all([
+      ...old.map((o) => request(app).delete(`/api/admin/products/${p.id}/images/${o.id}`).set(auth())),
+      ...[0, 1, 2, 3].map(() => upload(p.id, buf)),
+    ]);
+    expect(res.map((r) => r.status).sort()).toEqual([200, 200, 200, 201, 201, 201, 201]);
+    const now = await photos(p.id);
+    made.push(...now.map((x) => x.gcs_path));
+    expect(now).toHaveLength(4);
+    expect(now.filter((x) => x.is_primary)).toHaveLength(1);
+    expect(new Set(now.map((x) => x.display_order)).size).toBe(4);
+  }, 60_000);
+
+  test('deleting any photo keeps a main photo', async () => {
+    const p = (await create({ name: 'Main Photo Delete' })).body.data;
+    const buf = await photo();
+    for (let i = 0; i < 2; i++) expect((await upload(p.id, buf)).status).toBe(201);
+    const [main, second] = await photos(p.id);
+    made.push(main.gcs_path, second.gcs_path);
+    expect(main.is_primary).toBe(true);
+    await request(app).delete(`/api/admin/products/${p.id}/images/${main.id}`).set(auth()).expect(200);
+    expect((await photos(p.id))[0]).toMatchObject({ id: second.id, is_primary: true });
+  }, 60_000);
+});
+
 describe('"Only N left" labels', () => {
   test('a new product starts with a low stock threshold of 0 (never shows the label)', async () => {
     const res = await create({ name: 'Threshold Default Draft' });
