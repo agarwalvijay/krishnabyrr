@@ -1,8 +1,9 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
-import { api } from '../../lib/api';
+import { api, imageUrl } from '../../lib/api';
 import ImageDropzone from './ImageDropzone';
+import { EditorButtons, FieldGroup, FieldsAndPreview, PreviewPane, WideEditor, displayFont, type Device } from './WideEditor';
 
 /**
  * A homepage product section and where its products come from:
@@ -121,7 +122,11 @@ export default function ProductSectionForm({
   collections,
   tagsData,
   categories,
+  title,
+  onClose,
 }: {
+  title: string;
+  onClose: () => void;
   defaultValues: Partial<ProductSectionPayload>;
   onSave: (payload: ProductSectionPayload, pendingImage?: File) => void;
   blockId: string | null;
@@ -130,7 +135,7 @@ export default function ProductSectionForm({
   tagsData: Record<string, TagGroup>;
   categories: Category[];
 }) {
-  const { register, handleSubmit, setValue } = useForm<FormValues>({
+  const { register, handleSubmit, setValue, watch } = useForm<FormValues>({
     defaultValues: {
       heading:        defaultValues.heading        ?? '',
       editorial_text: defaultValues.editorial_text ?? '',
@@ -303,65 +308,48 @@ export default function ProductSectionForm({
 
   const tagGroups = Object.entries(tagsData).filter(([, g]) => g.tags.length > 0);
 
-  return (
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-      <div>
-        <label className="block text-xs text-kb-muted mb-1">Section Heading *</label>
-        <input {...register('heading', { required: true })} className={inputCls} placeholder="Featured Silks" />
-      </div>
+  // ── Preview: the products this section would show now ──
+  const [device, setDevice] = useState<Device>('desktop');
+  const shownLimit = layout === 'asymmetric' ? 5 : layout === 'spotlight' ? 1 : limit;
+  const previewParams = useMemo(() => {
+    if (sourceType === 'picked') return picked.length ? { ids: picked.map((x) => x.id).join(',') } : null;
+    if (sourceType === 'latest') return { sort: 'newest', limit: String(shownLimit) };
+    const f: SectionFilter = JSON.parse(filterKey);
+    const params: Record<string, string> = { sort, limit: String(shownLimit) };
+    if (f.categories)  params.category   = f.categories.join(',');
+    if (f.collections) params.collection = f.collections.join(',');
+    if (f.tags)        params.tags       = f.tags.join(',');
+    if (f.badges)      params.badge      = f.badges.join(',');
+    if (f.on_sale)     params.on_sale    = 'true';
+    if (f.in_stock)    params.in_stock   = 'true';
+    return params;
+  }, [sourceType, picked, filterKey, sort, shownLimit]);
+  const { data: previewProducts = [] } = useQuery<PreviewProduct[]>({
+    queryKey: ['section-preview', previewParams],
+    queryFn: () => api.get('/products', { params: previewParams }).then((r) => (r.data.data ?? []) as PreviewProduct[]),
+    enabled: !!previewParams,
+    staleTime: 30 * 1000,
+  });
+  const products = (sourceType === 'picked'
+    ? picked.map((x) => previewProducts.find((p) => p.id === x.id)).filter((p): p is PreviewProduct => !!p)
+    : previewProducts).slice(0, shownLimit);
 
-      <div>
-        <label className="block text-xs text-kb-muted mb-1">Text under the heading (optional)</label>
-        <textarea {...register('editorial_text')} rows={2} className={inputCls} placeholder="A line or two about these pieces…" />
-      </div>
+  const pendingUrl = useMemo(() => (pendingImage ? URL.createObjectURL(pendingImage) : null), [pendingImage]);
+  const pictureUrl = pendingUrl ?? (image ? imageUrl(image) : null);
+  const heading = watch('heading');
+  const editorial = watch('editorial_text');
+  const ctaLabel = watch('cta_label');
 
-      <div className="rounded-lg border border-gray-200 p-3 space-y-3">
-        <div>
-          <p className="text-sm font-medium text-kb-charcoal">Picture above the products (optional)</p>
-          <p className="text-xs text-kb-muted mt-0.5">
-            Shown as a wide strip with the heading, the text and a button to this section's View All link.
-            Use a picture without words in it: type the words above instead.
-          </p>
-        </div>
-        <ImageDropzone
-          label=""
-          currentPath={defaultValues.image_desktop ?? undefined}
-          blockId={blockId}
-          field="image_desktop"
-          onFileReady={(f) => setPendingImage(f)}
-          onUploaded={(p) => setImage(p)}
-          onRemoved={() => { setImage(null); setPendingImage(undefined); }}
-        />
-        {hasImage && (
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs text-kb-muted mb-1">Text on the</label>
-              <select value={textSide} onChange={(e) => setTextSide(e.target.value as 'left' | 'right')} className={inputCls}>
-                <option value="left">Left</option>
-                <option value="right">Right</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs text-kb-muted mb-1" title="Phones show a narrower slice of the picture">Keep in view on phones</label>
-              <select value={imageFocus} onChange={(e) => setImageFocus(e.target.value as 'left' | 'center' | 'right')} className={inputCls}>
-                <option value="left">Left part</option>
-                <option value="center">Middle</option>
-                <option value="right">Right part</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs text-kb-muted mb-1">Button text</label>
-              <input {...register('cta_label')} className={inputCls} placeholder="Explore the collection" />
-            </div>
-          </div>
-        )}
-        {hasImage && !showViewAll && (
-          <p className="text-xs text-kb-amber">The button is hidden while the View All link is turned off.</p>
-        )}
-      </div>
+  const initial = useRef(JSON.stringify({ sourceType, cats, cols, tagIds, badgeNames, onSale, inStock, sort, limit, showViewAll, layout, textSide, imageFocus, image, heading, editorial, ctaLabel }));
+  const close = () => {
+    const now = JSON.stringify({ sourceType, cats, cols, tagIds, badgeNames, onSale, inStock, sort, limit, showViewAll, layout, textSide, imageFocus, image, heading, editorial, ctaLabel });
+    if ((now !== initial.current || pendingImage) && !confirm('Discard your changes to this section?')) return;
+    onClose();
+  };
 
-      <div>
-        <label className="block text-xs text-kb-muted mb-2">Products</label>
+  const whatItShows = (
+    <>
+      <FieldGroup title="Which products">
         <div className="grid grid-cols-3 gap-2">
           {([
             { value: 'filter', label: 'Matching',        desc: 'Categories, collections, tags…' },
@@ -382,97 +370,120 @@ export default function ProductSectionForm({
             </button>
           ))}
         </div>
-      </div>
 
-      {sourceType === 'filter' && (
-        <div className="space-y-3 rounded-lg border border-gray-200 p-3">
-          <p className="text-xs text-kb-muted">
-            Pick as many as you like. Within a row any can match; across rows all must
-            (Suits + Sarees with Silk shows silk suits and silk sarees). Nothing picked shows all products.
-          </p>
-          {orderedCats.length > 0 && (
-            <FilterRow title="Categories (includes their subcategories)">
-              <Chips items={orderedCats} selected={cats} onToggle={(k) => setCats((l) => toggle(l, k))}
-                keyOf={(c) => c.slug} labelOf={(c) => c.name} indentOf={(c) => c.depth > 0} />
-            </FilterRow>
-          )}
-          {collections.length > 0 && (
-            <FilterRow title="Collections">
-              <Chips items={collections} selected={cols} onToggle={(k) => setCols((l) => toggle(l, k))}
-                keyOf={(c) => c.slug} labelOf={(c) => c.name} />
-            </FilterRow>
-          )}
-          {tagGroups.map(([group, g]) => (
-            <FilterRow key={group} title={g.label || group}>
-              <Chips items={g.tags} selected={tagIds} onToggle={(k) => setTagIds((l) => toggle(l, k))}
-                keyOf={(t) => t.id} labelOf={(t) => t.value} />
-            </FilterRow>
-          ))}
-          {badges.length > 0 && (
-            <FilterRow title="Badges">
-              <Chips items={badges} selected={badgeNames} onToggle={(k) => setBadgeNames((l) => toggle(l, k))}
-                keyOf={(b) => b.name} labelOf={(b) => b.name} />
-            </FilterRow>
-          )}
-          <div className="flex flex-wrap items-center gap-4">
-            <label className="flex items-center gap-1.5 text-sm text-kb-charcoal cursor-pointer">
-              <input type="checkbox" checked={onSale} onChange={(e) => setOnSale(e.target.checked)} className="accent-kb-teal" />
-              On sale only
-            </label>
-            <label className="flex items-center gap-1.5 text-sm text-kb-charcoal cursor-pointer">
-              <input type="checkbox" checked={inStock} onChange={(e) => setInStock(e.target.checked)} className="accent-kb-teal" />
-              In stock only
-            </label>
-            <select value={sort} onChange={(e) => setSort(e.target.value)} className="border border-gray-200 rounded-md px-2 py-1 text-sm">
-              {SORTS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
-            </select>
+        {sourceType === 'filter' && (
+          <div className="space-y-3">
+            <p className="text-xs text-kb-muted">
+              Pick as many as you like. Within a row any can match; across rows all must
+              (Suits + Sarees with Silk shows silk suits and silk sarees). Nothing picked shows all products.
+            </p>
+            {orderedCats.length > 0 && (
+              <FilterRow title="Categories (includes their subcategories)">
+                <Chips items={orderedCats} selected={cats} onToggle={(k) => setCats((l) => toggle(l, k))}
+                  keyOf={(c) => c.slug} labelOf={(c) => c.name} indentOf={(c) => c.depth > 0} />
+              </FilterRow>
+            )}
+            {collections.length > 0 && (
+              <FilterRow title="Collections">
+                <Chips items={collections} selected={cols} onToggle={(k) => setCols((l) => toggle(l, k))}
+                  keyOf={(c) => c.slug} labelOf={(c) => c.name} />
+              </FilterRow>
+            )}
+            {tagGroups.map(([group, g]) => (
+              <FilterRow key={group} title={g.label || group}>
+                <Chips items={g.tags} selected={tagIds} onToggle={(k) => setTagIds((l) => toggle(l, k))}
+                  keyOf={(t) => t.id} labelOf={(t) => t.value} />
+              </FilterRow>
+            ))}
+            {badges.length > 0 && (
+              <FilterRow title="Badges">
+                <Chips items={badges} selected={badgeNames} onToggle={(k) => setBadgeNames((l) => toggle(l, k))}
+                  keyOf={(b) => b.name} labelOf={(b) => b.name} />
+              </FilterRow>
+            )}
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex items-center gap-1.5 text-sm text-kb-charcoal cursor-pointer">
+                <input type="checkbox" checked={onSale} onChange={(e) => setOnSale(e.target.checked)} className="accent-kb-teal" />
+                On sale only
+              </label>
+              <label className="flex items-center gap-1.5 text-sm text-kb-charcoal cursor-pointer">
+                <input type="checkbox" checked={inStock} onChange={(e) => setInStock(e.target.checked)} className="accent-kb-teal" />
+                In stock only
+              </label>
+              <select value={sort} onChange={(e) => setSort(e.target.value)} className="border border-gray-200 rounded-md px-2 py-1 text-sm">
+                {SORTS.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
+              </select>
+            </div>
+            <p className={`text-sm font-medium ${matchCount === 0 ? 'text-kb-error' : 'text-kb-teal'}`}>
+              {matchCount === null ? 'Counting…' : `${matchCount} live product${matchCount === 1 ? '' : 's'} match`}
+            </p>
           </div>
-          <p className={`text-sm font-medium ${matchCount === 0 ? 'text-kb-error' : 'text-kb-teal'}`}>
-            {matchCount === null ? 'Counting…' : `${matchCount} live product${matchCount === 1 ? '' : 's'} match`}
-          </p>
-        </div>
-      )}
+        )}
 
-      {sourceType === 'picked' && (
-        <div className="space-y-3 rounded-lg border border-gray-200 p-3">
-          <input value={search} onChange={(e) => setSearch(e.target.value)} className={inputCls} placeholder="Search live products by name…" />
-          {search.trim().length >= 2 && (
-            <ul className="max-h-48 overflow-y-auto divide-y divide-gray-100 border border-gray-100 rounded-md">
-              {searchResults.filter((r) => !picked.some((p) => p.id === r.id)).map((r) => (
-                <li key={r.id} className="flex items-center justify-between px-3 py-1.5 text-sm">
-                  <span className="truncate">{r.name}</span>
-                  <button type="button" onClick={() => setPicked((l) => [...l, { id: r.id, name: r.name }])}
-                    className="text-xs font-medium text-kb-teal hover:underline flex-shrink-0 ml-2">Add</button>
-                </li>
-              ))}
-              {searchResults.length === 0 && <li className="px-3 py-2 text-xs text-kb-muted">No live products found</li>}
-            </ul>
-          )}
-          {picked.length === 0 ? (
-            <p className="text-xs text-kb-muted">No products yet. Search above and add them; they show in this order.</p>
-          ) : (
-            <ol className="space-y-1">
-              {picked.map((p, i) => (
-                <li key={p.id} className="flex items-center gap-2 text-sm bg-gray-50 rounded-md px-2 py-1">
-                  <span className="text-xs text-kb-muted w-4">{i + 1}</span>
-                  <span className="flex-1 truncate">{p.name}</span>
-                  <button type="button" disabled={i === 0} aria-label="Move up"
-                    onClick={() => setPicked((l) => { const n = [...l]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; return n; })}
-                    className="px-1 text-kb-muted disabled:opacity-30">↑</button>
-                  <button type="button" disabled={i === picked.length - 1} aria-label="Move down"
-                    onClick={() => setPicked((l) => { const n = [...l]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; return n; })}
-                    className="px-1 text-kb-muted disabled:opacity-30">↓</button>
-                  <button type="button" aria-label="Remove" onClick={() => setPicked((l) => l.filter((x) => x.id !== p.id))}
-                    className="px-1 text-kb-error">✕</button>
-                </li>
-              ))}
-            </ol>
-          )}
-        </div>
-      )}
+        {sourceType === 'picked' && (
+          <div className="space-y-3">
+            <input value={search} onChange={(e) => setSearch(e.target.value)} className={inputCls} placeholder="Search live products by name…" />
+            {search.trim().length >= 2 && (
+              <ul className="max-h-48 overflow-y-auto divide-y divide-gray-100 border border-gray-100 rounded-md">
+                {searchResults.filter((r) => !picked.some((x) => x.id === r.id)).map((r) => (
+                  <li key={r.id} className="flex items-center justify-between px-3 py-1.5 text-sm">
+                    <span className="truncate">{r.name}</span>
+                    <button type="button" onClick={() => setPicked((l) => [...l, { id: r.id, name: r.name }])}
+                      className="text-xs font-medium text-kb-teal hover:underline flex-shrink-0 ml-2">Add</button>
+                  </li>
+                ))}
+                {searchResults.length === 0 && <li className="px-3 py-2 text-xs text-kb-muted">No live products found</li>}
+              </ul>
+            )}
+            {picked.length === 0 ? (
+              <p className="text-xs text-kb-muted">No products yet. Search above and add them; they show in this order.</p>
+            ) : (
+              <ol className="space-y-1">
+                {picked.map((x, i) => (
+                  <li key={x.id} className="flex items-center gap-2 text-sm bg-gray-50 rounded-md px-2 py-1">
+                    <span className="text-xs text-kb-muted w-4">{i + 1}</span>
+                    <span className="flex-1 truncate">{x.name}</span>
+                    <button type="button" disabled={i === 0} aria-label="Move up"
+                      onClick={() => setPicked((l) => { const n = [...l]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; return n; })}
+                      className="px-1 text-kb-muted disabled:opacity-30">↑</button>
+                    <button type="button" disabled={i === picked.length - 1} aria-label="Move down"
+                      onClick={() => setPicked((l) => { const n = [...l]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; return n; })}
+                      className="px-1 text-kb-muted disabled:opacity-30">↓</button>
+                    <button type="button" aria-label="Remove" onClick={() => setPicked((l) => l.filter((y) => y.id !== x.id))}
+                      className="px-1 text-kb-error">✕</button>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        )}
+      </FieldGroup>
 
-      <div>
-        <label className="block text-xs text-kb-muted mb-2">Layout</label>
+      <FieldGroup title="View All link">
+        <label className="flex items-center gap-1.5 cursor-pointer">
+          <input type="checkbox" checked={showViewAll} onChange={(e) => setShowViewAll(e.target.checked)} className="accent-kb-teal" />
+          <span className="text-sm text-kb-charcoal">Show a View All link</span>
+        </label>
+        {showViewAll && <input {...register('view_all_url')} className={inputCls} placeholder="/shop?category=suits" />}
+        <p className="text-[11px] text-kb-muted">Filled in for you from the products above; change it if you like.</p>
+      </FieldGroup>
+    </>
+  );
+
+  const howItLooks = (
+    <>
+      <FieldGroup title="Text">
+        <div>
+          <label className="block text-xs text-kb-muted mb-1">Section Heading *</label>
+          <input {...register('heading', { required: true })} className={inputCls} placeholder="Featured Silks" />
+        </div>
+        <div>
+          <label className="block text-xs text-kb-muted mb-1">Text under the heading (optional)</label>
+          <textarea {...register('editorial_text')} rows={2} className={inputCls} placeholder="A line or two about these pieces…" />
+        </div>
+      </FieldGroup>
+
+      <FieldGroup title="Layout">
         <div className="grid grid-cols-2 gap-2">
           {([
             { value: 'grid',       label: 'Grid',          desc: 'Rows of cards, 2–4 across' },
@@ -498,47 +509,182 @@ export default function ProductSectionForm({
             </button>
           ))}
         </div>
-        {layout === 'asymmetric' && <p className="text-xs text-kb-muted mt-1.5">Shows 5 products. With fewer than 5, it shows the grid instead.</p>}
+        {layout === 'asymmetric' && <p className="text-xs text-kb-muted">Shows 5 products. With fewer than 5, it shows the grid instead.</p>}
         {layout === 'spotlight' && (
-          <p className="text-xs text-kb-muted mt-1.5">
+          <p className="text-xs text-kb-muted">
             Shows the first product{sourceType === 'picked' ? ' you picked' : ' that matches'}, with its photos in motion
             (if motion is on in Settings), its description and Add to Cart.
           </p>
         )}
-      </div>
-
-      {(layout === 'grid' || layout === 'row') && (
-        <div>
-          <label className="block text-xs text-kb-muted mb-2">Max Products</label>
-          <div className="flex gap-4">
+        {(layout === 'grid' || layout === 'row') && (
+          <div className="flex items-center gap-4">
+            <span className="text-xs text-kb-muted">Up to</span>
             {[4, 8, 12].map((n) => (
               <label key={n} className="flex items-center gap-1.5 cursor-pointer">
                 <input type="radio" checked={limit === n} onChange={() => setLimit(n)} className="accent-kb-teal" />
                 <span className="text-sm text-kb-charcoal">{n}</span>
               </label>
             ))}
+            <span className="text-xs text-kb-muted">products</span>
           </div>
+        )}
+      </FieldGroup>
+
+      <FieldGroup title="Picture above the products (optional)">
+        <p className="text-xs text-kb-muted">
+          A wide strip with the heading, the text and a button to the View All link.
+          Use a picture without words in it: type the words above instead.
+        </p>
+        <ImageDropzone
+          label=""
+          currentPath={defaultValues.image_desktop ?? undefined}
+          blockId={blockId}
+          field="image_desktop"
+          onFileReady={(f) => setPendingImage(f)}
+          onUploaded={(x) => setImage(x)}
+          onRemoved={() => { setImage(null); setPendingImage(undefined); }}
+        />
+        {hasImage && (
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs text-kb-muted mb-1">Text on the</label>
+              <select value={textSide} onChange={(e) => setTextSide(e.target.value as 'left' | 'right')} className={inputCls}>
+                <option value="left">Left</option>
+                <option value="right">Right</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-kb-muted mb-1" title="Phones show a narrower slice of the picture">On phones keep</label>
+              <select value={imageFocus} onChange={(e) => setImageFocus(e.target.value as 'left' | 'center' | 'right')} className={inputCls}>
+                <option value="left">Left part</option>
+                <option value="center">Middle</option>
+                <option value="right">Right part</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-kb-muted mb-1">Button text</label>
+              <input {...register('cta_label')} className={inputCls} placeholder="Explore" />
+            </div>
+          </div>
+        )}
+        {hasImage && !showViewAll && (
+          <p className="text-xs text-kb-amber">The button is hidden while the View All link is turned off.</p>
+        )}
+      </FieldGroup>
+    </>
+  );
+
+  const preview = (
+    <PreviewPane device={device} onDevice={setDevice}
+      note="A close sketch of the shop's section, with the products it would show now. Prices and photos come from the live catalogue.">
+      <SectionSketch device={device} heading={heading} editorial={editorial} picture={pictureUrl} textSide={textSide}
+        imageFocus={imageFocus} ctaLabel={showViewAll ? ctaLabel : ''} layout={layout} products={products}
+        showViewAll={showViewAll} />
+    </PreviewPane>
+  );
+
+  return (
+    <WideEditor title={title} subtitle="A row or grid of products on the homepage." onClose={close}
+      footer={<EditorButtons onCancel={close} saving={isSaving} form="product-section-form" label="Save section"
+        disabled={sourceType === 'picked' && picked.length === 0} />}>
+      <form id="product-section-form" onSubmit={handleSubmit(onSubmit)} className="h-full">
+        <FieldsAndPreview fields={whatItShows} more={howItLooks} preview={preview} />
+      </form>
+    </WideEditor>
+  );
+}
+
+// ── Preview sketch ────────────────────────────────────────────────────────────
+
+interface PreviewProduct {
+  id: string;
+  name: string;
+  mrp: string;
+  sale_price: string | null;
+  primary_image: { gcs_path: string } | null;
+}
+
+const inr = (v: string | null) => (v == null ? '' : `₹${Math.round(Number(v)).toLocaleString('en-IN')}`);
+
+function Card({ p, big = false }: { p?: PreviewProduct; big?: boolean }) {
+  return (
+    <div>
+      <div className={`relative ${big ? 'aspect-[4/5]' : 'aspect-[3/4]'} rounded-xl overflow-hidden bg-gray-100`}>
+        {p?.primary_image?.gcs_path && <img src={imageUrl(p.primary_image.gcs_path)} alt="" className="absolute inset-0 w-full h-full object-cover" />}
+      </div>
+      <p className={`mt-2 ${big ? 'text-base' : 'text-sm'} text-kb-charcoal truncate`}>{p?.name ?? 'Product'}</p>
+      {p && (
+        <p className="text-sm">
+          <span className="font-semibold text-kb-charcoal">{inr(p.sale_price ?? p.mrp)}</span>
+          {p.sale_price && p.sale_price !== p.mrp && <span className="ml-2 text-xs text-kb-muted line-through">{inr(p.mrp)}</span>}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function SectionSketch({ device, heading, editorial, picture, textSide, imageFocus, ctaLabel, layout, products, showViewAll }: {
+  device: Device;
+  heading: string;
+  editorial: string;
+  picture: string | null;
+  textSide: 'left' | 'right';
+  imageFocus: 'left' | 'center' | 'right';
+  ctaLabel: string;
+  layout: Layout;
+  products: PreviewProduct[];
+  showViewAll: boolean;
+}) {
+  const phone = device === 'phone';
+  const title = heading || 'Section heading';
+  const none = products.length === 0;
+  return (
+    <div className="bg-kb-cream" style={{ padding: phone ? '40px 16px' : '64px 80px' }}>
+      {picture ? (
+        <div className="relative rounded-2xl overflow-hidden mb-8" style={{ height: phone ? 320 : 360 }}>
+          <img src={picture} alt="" className="absolute inset-0 w-full h-full object-cover" style={{ objectPosition: phone ? imageFocus : 'center' }} />
+          <div className={`absolute inset-0 ${textSide === 'left' ? 'bg-gradient-to-r' : 'bg-gradient-to-l'} from-black/60 via-black/25 to-transparent`} />
+          <div className={`absolute inset-y-0 flex flex-col justify-center p-8 max-w-md text-white ${textSide === 'left' ? 'left-0' : 'right-0 text-right items-end'}`}>
+            <p className="text-4xl font-semibold leading-tight" style={displayFont}>{title}</p>
+            {editorial && <p className="mt-3 text-sm text-white/85">{editorial}</p>}
+            {ctaLabel && <span className="mt-5 inline-block self-start px-6 py-2.5 rounded-full bg-white text-kb-teal text-sm font-semibold">{ctaLabel} →</span>}
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-end justify-between gap-4 mb-8">
+          <div>
+            <p className={`${phone ? 'text-3xl' : 'text-4xl'} font-semibold text-kb-charcoal leading-tight`} style={displayFont}>{title}</p>
+            {editorial && <p className="mt-2 text-sm text-kb-muted max-w-xl">{editorial}</p>}
+          </div>
+          {showViewAll && <span className="text-sm font-medium text-kb-teal whitespace-nowrap">View All ›</span>}
         </div>
       )}
 
-      <div>
-        <div className="flex items-center justify-between mb-1">
-          <label className="text-xs text-kb-muted">View All link</label>
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input type="checkbox" checked={showViewAll} onChange={(e) => setShowViewAll(e.target.checked)} className="accent-kb-teal" />
-            <span className="text-xs text-kb-muted">Show link</span>
-          </label>
+      {none ? (
+        <p className="text-sm text-kb-muted text-center py-10">No live products to show: the section stays hidden on the shop.</p>
+      ) : layout === 'spotlight' ? (
+        <div className={`grid gap-8 items-center ${phone ? 'grid-cols-1' : 'grid-cols-2'}`}>
+          <Card p={products[0]} big />
+          <div>
+            <p className="text-3xl font-semibold text-kb-charcoal" style={displayFont}>{products[0].name}</p>
+            <p className="mt-2 text-lg font-semibold">{inr(products[0].sale_price ?? products[0].mrp)}</p>
+            <span className="mt-5 inline-block px-6 py-3 rounded-lg bg-kb-teal text-white text-sm font-medium">Add to Cart</span>
+          </div>
         </div>
-        {showViewAll && <input {...register('view_all_url')} className={inputCls} placeholder="/shop?category=suits" />}
-      </div>
-
-      <button
-        type="submit"
-        disabled={isSaving || (sourceType === 'picked' && picked.length === 0)}
-        className="w-full px-4 py-2.5 bg-kb-teal text-white text-sm font-medium rounded-lg hover:opacity-90 disabled:opacity-50"
-      >
-        {isSaving ? 'Saving…' : 'Save Block'}
-      </button>
-    </form>
+      ) : layout === 'asymmetric' && products.length >= 5 ? (
+        <div className={`grid gap-4 ${phone ? 'grid-cols-2' : 'grid-cols-4'}`}>
+          <div className={phone ? 'col-span-2' : 'col-span-2 row-span-2'}><Card p={products[0]} big /></div>
+          {products.slice(1, 5).map((p) => <Card key={p.id} p={p} />)}
+        </div>
+      ) : layout === 'row' ? (
+        <div className="flex gap-4 overflow-hidden">
+          {products.map((p) => <div key={p.id} className="flex-shrink-0" style={{ width: phone ? '44%' : '23%' }}><Card p={p} /></div>)}
+        </div>
+      ) : (
+        <div className={`grid gap-4 ${phone ? 'grid-cols-2' : 'grid-cols-4'}`}>
+          {products.map((p) => <Card key={p.id} p={p} />)}
+        </div>
+      )}
+    </div>
   );
 }

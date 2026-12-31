@@ -158,6 +158,23 @@ function BlockSlideOver({
 
   const existingPayload = existingBlock?.payload ?? {};
 
+  const editTitle = (what: string) => `${isNew ? 'New' : 'Edit'} ${what}`;
+  if (blockType && blockType !== 'banner' && !isLoadingFormData) {
+    if (blockType === 'fabric_tiles') return (
+      <FabricTilesForm title={editTitle('"Shop by fabric"')} onClose={onClose}
+        defaultValues={existingPayload as Partial<FabricTilesPayload>} onSave={handleTilesSave} isSaving={isSaving} />
+    );
+    if (blockType === 'occasion_tiles') return (
+      <OccasionTilesForm title={editTitle('"Shop by occasion"')} onClose={onClose}
+        defaultValues={existingPayload as Partial<OccasionTilesPayload>} onSave={handleTilesSave} isSaving={isSaving} tagsData={tags} />
+    );
+    return (
+      <ProductSectionForm title={editTitle('product section')} onClose={onClose}
+        defaultValues={existingPayload as Partial<ProductSectionPayload>} onSave={handleProductSectionSave}
+        blockId={existingBlock?.id ?? null} isSaving={isSaving} collections={collections} tagsData={tags} categories={categories} />
+    );
+  }
+
   // Banners have slides, fields and a preview: they get the large editor.
   if (blockType === 'banner') {
     const blocks = queryClient.getQueryData<{ data: HomepageBlock[] }>(['admin-homepage-blocks'])?.data ?? [];
@@ -228,30 +245,7 @@ function BlockSlideOver({
               <div className="w-8 h-8 border-4 border-kb-teal border-t-transparent rounded-full animate-spin" />
               <p className="text-xs text-kb-muted">Loading form data…</p>
             </div>
-          ) : blockType === 'fabric_tiles' ? (
-            <FabricTilesForm
-              defaultValues={existingPayload as Partial<FabricTilesPayload>}
-              onSave={handleTilesSave}
-              isSaving={isSaving}
-            />
-          ) : blockType === 'occasion_tiles' ? (
-            <OccasionTilesForm
-              defaultValues={existingPayload as Partial<OccasionTilesPayload>}
-              onSave={handleTilesSave}
-              isSaving={isSaving}
-              tagsData={tags}
-            />
-          ) : (
-            <ProductSectionForm
-              defaultValues={existingPayload as Partial<ProductSectionPayload>}
-              onSave={handleProductSectionSave}
-              blockId={existingBlock?.id ?? null}
-              isSaving={isSaving}
-              collections={collections}
-              tagsData={tags}
-              categories={categories}
-            />
-          )}
+          ) : null}
         </div>
       </div>
     </div>

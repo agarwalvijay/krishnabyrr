@@ -143,3 +143,56 @@ export const displayFont = { fontFamily: "'KB Display', Georgia, serif" };
 export function previewImage(path?: string | null): string | null {
   return path ? imageUrl(path) : null;
 }
+
+/** Fields on the left (one or two columns of them), preview on the right. */
+export function FieldsAndPreview({ fields, more, preview }: { fields: ReactNode; more?: ReactNode; preview: ReactNode }) {
+  const cols = more
+    ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.1fr)]'
+    : 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]';
+  return (
+    <div className={`h-full grid grid-cols-1 ${cols} overflow-y-auto lg:overflow-hidden`}>
+      <div className="border-b lg:border-b-0 lg:border-r border-gray-100 p-5 lg:overflow-y-auto">{fields}</div>
+      {more && <div className="border-b lg:border-b-0 lg:border-r border-gray-100 p-5 lg:overflow-y-auto">{more}</div>}
+      <div className="p-5 lg:overflow-y-auto bg-[#F5F2EC]">{preview}</div>
+    </div>
+  );
+}
+
+/** Preview header: a title, the device toggle, and a note under the frame. */
+export function PreviewPane({ device, onDevice, note, children }: { device: Device; onDevice: (d: Device) => void; note?: ReactNode; children: ReactNode }) {
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-3">
+        <p className="text-xs font-semibold text-kb-charcoal">Preview</p>
+        <DeviceToggle value={device} onChange={onDevice} />
+      </div>
+      <ScaledFrame device={device}>{children}</ScaledFrame>
+      {note && <p className="text-[11px] text-kb-muted mt-3 leading-snug">{note}</p>}
+    </div>
+  );
+}
+
+/** A homepage section's heading, as the shop shows it above tiles and products. */
+export function SectionHeading({ heading, subheading, align = 'center' }: { heading: string; subheading?: string; align?: 'center' | 'left' }) {
+  return (
+    <div className={`${align === 'center' ? 'text-center' : ''} mb-10`}>
+      <p className="text-3xl font-semibold text-kb-charcoal" style={displayFont}>{heading}</p>
+      {subheading && <p className={`mt-2 text-sm text-kb-muted max-w-xl ${align === 'center' ? 'mx-auto' : ''}`}>{subheading}</p>}
+    </div>
+  );
+}
+
+/** Save / Cancel for the editor window's footer. */
+export function EditorButtons({ onCancel, saving, label = 'Save', form, onSave, disabled }: {
+  onCancel: () => void; saving: boolean; label?: string; form?: string; onSave?: () => void; disabled?: boolean;
+}) {
+  return (
+    <>
+      <button type="button" onClick={onCancel} className="px-4 py-2 text-sm rounded-lg border border-gray-200 text-kb-muted hover:border-gray-300">Cancel</button>
+      <button type={form ? 'submit' : 'button'} form={form} onClick={onSave} disabled={saving || disabled}
+        className="px-5 py-2 bg-kb-teal text-white text-sm font-medium rounded-lg hover:opacity-90 disabled:opacity-50">
+        {saving ? 'Saving…' : label}
+      </button>
+    </>
+  );
+}

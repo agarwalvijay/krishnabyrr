@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { EditorButtons, FieldGroup, FieldsAndPreview, PreviewPane, SectionHeading, WideEditor, displayFont, type Device } from './WideEditor';
 import { useQuery } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api, imageUrl } from '../../lib/api';
@@ -43,24 +44,29 @@ function HeadingFields({ heading, subheading, setHeading, setSubheading, placeho
   );
 }
 
-function SaveButton({ isSaving }: { isSaving: boolean }) {
-  return (
-    <button type="submit" disabled={isSaving}
-      className="w-full px-4 py-2.5 bg-kb-teal text-white text-sm font-medium rounded-lg hover:opacity-90 disabled:opacity-50">
-      {isSaving ? 'Saving…' : 'Save Block'}
-    </button>
-  );
+const pieces = (n: number) => `${n} ${n === 1 ? 'piece' : 'pieces'}`;
+
+/** Close, asking first when something was changed. */
+function useGuardedClose(state: unknown, onClose: () => void) {
+  const initial = useRef(JSON.stringify(state));
+  return () => {
+    if (JSON.stringify(state) !== initial.current && !confirm('Discard your changes to this section?')) return;
+    onClose();
+  };
 }
 
 const liveCount = (g: FabricGuide) => (g.categories ?? []).reduce((n, c) => n + c.live_products, 0);
 
 // ── Shop by fabric ────────────────────────────────────────────────────────────
 
-export function FabricTilesForm({ defaultValues, onSave, isSaving }: {
+export function FabricTilesForm({ defaultValues, onSave, isSaving, title, onClose }: {
   defaultValues: Partial<FabricTilesPayload>;
   onSave: (payload: FabricTilesPayload) => void;
   isSaving: boolean;
+  title: string;
+  onClose: () => void;
 }) {
+  const [device, setDevice] = useState<Device>('desktop');
   const [heading, setHeading] = useState(defaultValues.heading ?? 'Shop by fabric');
   const [subheading, setSubheading] = useState(defaultValues.subheading ?? '');
   const [picked, setPicked] = useState<string[]>(defaultValues.fabrics ?? []);
@@ -80,14 +86,19 @@ export function FabricTilesForm({ defaultValues, onSave, isSaving }: {
     if (mode === 'pick' && picked.length === 0) { toast.error('Pick at least one fabric'); return; }
     onSave({ heading: heading.trim(), subheading: subheading.trim() || undefined, fabrics: mode === 'pick' ? picked : [] });
   };
+  const close = useGuardedClose({ heading, subheading, picked, mode }, onClose);
+  // What the shop shows: in guide order, only fabrics with products on sale.
+  const tiles = shown.filter((g) => liveCount(g) > 0 && (mode === 'all' || picked.includes(g.slug)));
+  const phone = device === 'phone';
 
-  return (
-    <form onSubmit={submit} className="space-y-4">
+  const fields = (
+    <form id="fabric-tiles-form" onSubmit={submit}>
+      <FieldGroup title="Heading">
       <HeadingFields heading={heading} subheading={subheading} setHeading={setHeading}
         setSubheading={setSubheading} placeholder="Shop by fabric" />
+      </FieldGroup>
 
-      <div>
-        <label className="block text-xs text-kb-muted mb-2">Fabrics</label>
+      <FieldGroup title="Fabrics">
         <div className="flex gap-1.5 mb-2">
           {([['all', 'All with products'], ['pick', 'Choose']] as const).map(([v, label]) => (
             <button key={v} type="button" onClick={() => setMode(v)}
@@ -130,10 +141,41 @@ export function FabricTilesForm({ defaultValues, onSave, isSaving }: {
             })}
           </ul>
         )}
-      </div>
-
-      <SaveButton isSaving={isSaving} />
+      </FieldGroup>
     </form>
+  );
+
+  const preview = (
+    <PreviewPane device={device} onDevice={setDevice}
+      note="Drawn as the shop shows it. Fabrics with no products on sale are left out.">
+      <div className="bg-kb-cream/60" style={{ padding: phone ? '48px 16px' : '64px 24px' }}>
+        <SectionHeading heading={heading || 'Shop by fabric'} subheading={subheading || undefined} />
+        {tiles.length === 0 ? (
+          <p className="text-center text-sm text-kb-muted">No fabric to show yet: the section stays hidden.</p>
+        ) : (
+          <ul className="flex flex-wrap justify-center" style={{ columnGap: phone ? 24 : 40, rowGap: 32 }}>
+            {tiles.map((g) => (
+              <li key={g.id} className="text-center" style={{ width: phone ? 'calc(33.333% - 1rem)' : 144 }}>
+                <span className="relative block aspect-square rounded-full overflow-hidden bg-white ring-1 ring-black/5 shadow-sm">
+                  {g.image ? <img src={guideImageUrl(g.image)} alt="" className="absolute inset-0 w-full h-full object-cover" />
+                    : <span className="absolute inset-0 flex items-center justify-center text-3xl text-kb-teal" style={displayFont}>{g.name[0]}</span>}
+                </span>
+                <span className="mt-3 block text-sm font-medium text-kb-charcoal">{g.name}</span>
+                <span className="block text-xs text-kb-muted">{pieces(liveCount(g))}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="mt-10 text-center text-sm font-medium text-kb-teal">New to these weaves? Know your fabrics →</p>
+      </div>
+    </PreviewPane>
+  );
+
+  return (
+    <WideEditor title={title} subtitle="Round tiles that open each fabric's shop page." onClose={close}
+      footer={<EditorButtons onCancel={close} saving={isSaving} form="fabric-tiles-form" label="Save section" />}>
+      <FieldsAndPreview fields={fields} preview={preview} />
+    </WideEditor>
   );
 }
 
@@ -180,12 +222,15 @@ function TilePicture({ path, onChange }: { path?: string | null; onChange: (path
   );
 }
 
-export function OccasionTilesForm({ defaultValues, onSave, isSaving, tagsData }: {
+export function OccasionTilesForm({ defaultValues, onSave, isSaving, tagsData, title, onClose }: {
   defaultValues: Partial<OccasionTilesPayload>;
   onSave: (payload: OccasionTilesPayload) => void;
   isSaving: boolean;
   tagsData: Record<string, TagGroupData>;
+  title: string;
+  onClose: () => void;
 }) {
+  const [device, setDevice] = useState<Device>('desktop');
   const [heading, setHeading] = useState(defaultValues.heading ?? 'Shop by occasion');
   const [subheading, setSubheading] = useState(defaultValues.subheading ?? '');
   const [tiles, setTiles] = useState<OccasionTile[]>(defaultValues.tiles ?? []);
@@ -216,14 +261,18 @@ export function OccasionTilesForm({ defaultValues, onSave, isSaving, tagsData }:
     if (clean.length === 0) { toast.error('Add at least one tile'); return; }
     onSave({ heading: heading.trim(), subheading: subheading.trim() || undefined, tiles: clean });
   };
+  const close = useGuardedClose({ heading, subheading, tiles }, onClose);
+  const phone = device === 'phone';
+  const showing = tiles.filter((t) => (tagById.get(t.tag_id)?.product_count ?? 0) > 0);
 
-  return (
-    <form onSubmit={submit} className="space-y-4">
+  const fields = (
+    <form id="occasion-tiles-form" onSubmit={submit}>
+      <FieldGroup title="Heading">
       <HeadingFields heading={heading} subheading={subheading} setHeading={setHeading}
         setSubheading={setSubheading} placeholder="Shop by occasion" />
+      </FieldGroup>
 
-      <div>
-        <label className="block text-xs text-kb-muted mb-1">Tiles</label>
+      <FieldGroup title="Tiles">
         <p className="text-xs text-kb-muted mb-2">
           Each tile opens the shop filtered by its tag. Without a picture of its own, a tile uses the
           newest product's photo. A tag with no products on sale is left out until it has some.
@@ -271,9 +320,45 @@ export function OccasionTilesForm({ defaultValues, onSave, isSaving, tagsData }:
             + Add tile
           </button>
         )}
-      </div>
-
-      <SaveButton isSaving={isSaving} />
+      </FieldGroup>
     </form>
+  );
+
+  const preview = (
+    <PreviewPane device={device} onDevice={setDevice}
+      note="Drawn as the shop shows it. A tile without its own picture uses the newest product's photo on the shop; here it shows the plain teal card. Tags with no products on sale are left out.">
+      <div style={{ padding: phone ? '48px 16px' : '64px 24px' }}>
+        <SectionHeading heading={heading || 'Shop by occasion'} subheading={subheading || undefined} />
+        {showing.length === 0 ? (
+          <p className="text-center text-sm text-kb-muted">No tile to show yet: the section stays hidden.</p>
+        ) : (
+          <ul className="flex flex-wrap justify-center gap-4">
+            {showing.map((t, i) => {
+              const tag = tagById.get(t.tag_id)!;
+              return (
+                <li key={`${t.tag_id}-${i}`} style={{ width: phone ? 'calc(50% - 0.5rem)' : 'calc(25% - 0.75rem)', maxWidth: 320 }}>
+                  <span className="relative block aspect-[4/5] overflow-hidden rounded-2xl bg-kb-cream">
+                    {t.image ? <img src={imageUrl(t.image)} alt="" className="absolute inset-0 w-full h-full object-cover" />
+                      : <span className="absolute inset-0 bg-gradient-to-br from-kb-teal/80 to-kb-charcoal/90" />}
+                    <span className="absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-black/70 via-black/25 to-transparent" />
+                    <span className="absolute inset-x-0 bottom-0 p-4 text-white text-left">
+                      <span className={`block font-semibold leading-tight ${phone ? 'text-xl' : 'text-2xl'}`} style={displayFont}>{t.label?.trim() || tag.value}</span>
+                      <span className="mt-1 block text-xs text-white/85">{pieces(tag.product_count ?? 0)}</span>
+                    </span>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </PreviewPane>
+  );
+
+  return (
+    <WideEditor title={title} subtitle="Picture cards that open the shop filtered by occasion." onClose={close}
+      footer={<EditorButtons onCancel={close} saving={isSaving} form="occasion-tiles-form" label="Save section" />}>
+      <FieldsAndPreview fields={fields} preview={preview} />
+    </WideEditor>
   );
 }
