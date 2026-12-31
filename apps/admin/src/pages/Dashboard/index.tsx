@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { BackupLine } from '../../components/BackupStatus';
 import { Link } from 'react-router-dom';
 import AdminLayout from '../../components/Layout/AdminLayout';
 import { api } from '../../lib/api';
@@ -173,6 +174,7 @@ export default function DashboardPage() {
   return (
     <AdminLayout title="Dashboard">
       <div className="space-y-6 max-w-5xl">
+        <BackupLine />
         <CapturePanel items={d.to_capture ?? []} />
 
         {/* Revenue row */}

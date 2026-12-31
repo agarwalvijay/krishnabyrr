@@ -3,6 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { ROLE_LABELS } from '../../lib/format';
 import { api } from '../../lib/api';
+import { BackupBanner } from '../BackupStatus';
 
 // ── Inline SVG icons ─────────────────────────────────────────────────────────
 const Icons = {
@@ -284,6 +285,8 @@ export default function AdminLayout({ title, action, children }: AdminLayoutProp
 
         {/* Scrollable content */}
         <main className="flex-1 overflow-y-auto p-3 md:p-6">
+          {/* The dashboard shows its own backup line. */}
+          {!location.pathname.startsWith('/dashboard') && location.pathname !== '/' && <BackupBanner />}
           {children}
         </main>
       </div>

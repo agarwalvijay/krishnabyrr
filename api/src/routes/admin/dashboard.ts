@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import pool from '../../db/client';
 import { requireAuth } from '../../middleware/auth';
+import { readBackupStatus } from '../../services/backup-status';
 
 const router = Router();
 
@@ -101,6 +102,11 @@ router.get('/', requireAuth, async (_req, res, next) => {
       },
     });
   } catch (err) { next(err); }
+});
+
+// GET /api/admin/dashboard/backup: how the nightly backup went.
+router.get('/backup', requireAuth, async (_req, res, next) => {
+  try { res.json({ data: await readBackupStatus() }); } catch (err) { next(err); }
 });
 
 export default router;
