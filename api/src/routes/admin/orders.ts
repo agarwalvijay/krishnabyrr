@@ -6,7 +6,7 @@ import { pushToCustomer } from '../../services/push';
 import { releaseOrderHolds } from '../../services/order-release';
 import { streamInvoicePdf } from '../../services/invoice-pdf';
 import { streamShippingLabelPdf } from '../../services/shipping-label-pdf';
-import { readExchangeText } from '../../services/exchange-text';
+import { EXCHANGE_TRANSIT_DAYS, readExchangeText } from '../../services/exchange-text';
 import {
   sendOrderShipped,
   sendOrderCancelled,
@@ -722,12 +722,13 @@ router.patch('/:id', requireAuth, async (req, res, next) => {
       }
       setClauses.push(`fulfillment_status = $${i}`); params.push(fulfillment_status); i++;
       // Set fulfilled_at when marking as fulfilled. The exchange window starts
-      // then (the first time), not when the order was placed, so the customer
-      // has the full window once the parcel is on its way.
+      // then (the first time), not when the order was placed. It ends the
+      // window's days plus EXCHANGE_TRANSIT_DAYS later, so "{days} days of
+      // delivery" holds without a delivery date.
       if (fulfillment_status === 'fulfilled') {
         setClauses.push(`exchange_eligible_until = CASE
             WHEN fulfilled_at IS NULL AND COALESCE((policy_snapshot->>'exchange_active')::boolean, false)
-              THEN NOW() + make_interval(days => COALESCE((policy_snapshot->>'exchange_window_days')::int, 7))
+              THEN NOW() + make_interval(days => COALESCE((policy_snapshot->>'exchange_window_days')::int, 7) + ${EXCHANGE_TRANSIT_DAYS})
             ELSE exchange_eligible_until END`);
         setClauses.push(`fulfilled_at = COALESCE(fulfilled_at, NOW())`);
       }

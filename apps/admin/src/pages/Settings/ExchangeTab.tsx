@@ -116,7 +116,7 @@ export default function ExchangeTab({ settings }: { settings: Record<string, unk
           <div>
             <label className="block text-sm font-medium text-kb-charcoal mb-1">Exchange window (days)</label>
             <input type="number" min="1" max="30" value={windowDays} onChange={(e) => setWindowDays(Number(e.target.value))} className={inputCls} />
-            <p className="text-xs text-kb-muted mt-1">Days from when the order ships within which an exchange can be asked for. Shown wherever the wording says {'{days}'}.</p>
+            <p className="text-xs text-kb-muted mt-1">Days from delivery within which a customer can ask for an exchange, shown wherever the wording says {'{days}'}. The shop has no delivery date, so the window ends this many days plus 7 (for the parcel to arrive) after you mark the order shipped.</p>
           </div>
           <label className="flex items-start gap-3 cursor-pointer sm:pt-7">
             <input type="checkbox" checked={isActive} onChange={(e) => setIsActive(e.target.checked)} className="mt-0.5 w-4 h-4 rounded accent-kb-teal" />

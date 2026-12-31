@@ -356,9 +356,8 @@ router.post('/', optionalCustomerAuth, async (req: Request, res: Response, next:
       const exchangeActive     = settings.exchange_active === 'true';
       const policySnapshot = { exchange_window_days: exchangeWindowDays, exchange_active: exchangeActive };
 
-      const exchangeEligibleUntil = exchangeActive
-        ? new Date(Date.now() + exchangeWindowDays * 24 * 60 * 60 * 1000)
-        : null;
+      // The exchange window opens when the order ships (admin orders PATCH).
+      const exchangeEligibleUntil: Date | null = null;
 
       // ── Normalise address ──────────────────────────────────────────────────────
       const normalizedAddress: ShippingAddress = {

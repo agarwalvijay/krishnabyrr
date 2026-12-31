@@ -68,6 +68,7 @@ beforeAll(async () => {
   await db.query(
     `UPDATE orders SET
        exchange_eligible_until = NOW() + INTERVAL '7 days',
+       fulfillment_status = 'fulfilled', fulfilled_at = NOW(),
        policy_snapshot = '{"exchange_window_days": 7, "exchange_active": true}'
      WHERE id = $1`,
     [testOrderId],
@@ -87,6 +88,20 @@ afterAll(async () => {
 // ── POST /api/exchanges ────────────────────────────────────────────────────────
 
 describe('POST /api/exchanges', () => {
+  it('refuses an order that has not shipped, even with a window set', async () => {
+    await db.query(`UPDATE orders SET fulfillment_status = 'unfulfilled' WHERE id = $1`, [testOrderId]);
+    try {
+      const res = await request(app)
+        .post('/api/exchanges')
+        .set('Authorization', `Bearer ${customerToken}`)
+        .send({ order_id: testOrderId, items: [{ product_id: activeProductId, quantity: 1 }], reason: 'fabric_defect' });
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe('NOT_SHIPPED');
+    } finally {
+      await db.query(`UPDATE orders SET fulfillment_status = 'fulfilled' WHERE id = $1`, [testOrderId]);
+    }
+  });
+
   it('creates an exchange request for an eligible order', async () => {
     const res = await request(app)
       .post('/api/exchanges')
@@ -164,6 +179,7 @@ describe('POST /api/exchanges', () => {
     const expiredOrderId = orderRes2.body.data.order.id;
     await db.query(
       `UPDATE orders SET exchange_eligible_until = NOW() - INTERVAL '1 day',
+       fulfillment_status = 'fulfilled', fulfilled_at = NOW() - INTERVAL '15 days',
        policy_snapshot = '{"exchange_window_days": 7, "exchange_active": true}'
        WHERE id = $1`,
       [expiredOrderId],
@@ -233,7 +249,9 @@ describe('exchange wording and reasons (Admin → Settings → Exchange)', () =>
     expect(ex.policy).toContain("At Krishna's Bliss, every piece is handcrafted");
     expect(ex.policy).toContain('**7 days**');
     expect(ex.policy).not.toMatch(/\{(days|store|whatsapp)\}/);
-    expect(ex.product_line).toBe('Exchange within 7 days of delivery. Please read our full [Exchange Policy](/pages/exchanges).');
+    expect(ex.product_line).toBe('Exchanges for defects within 7 days of delivery. Read our [Exchange & Refund Policy](/pages/exchanges).');
+    expect(ex.policy).toContain('## Refunds');
+    expect(ex.days).toBe(7);
     expect(ex.reasons.map((r: { value: string }) => r.value)).toEqual(['fabric_defect', 'different_from_description', 'other']);
   });
 

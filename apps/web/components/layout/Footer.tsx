@@ -66,7 +66,7 @@ export default function Footer() {
                 onClick={() => setPolicyOpen(true)}
                 className="text-white/70 hover:text-white transition-colors text-left"
               >
-                Exchange Policy
+                Exchange &amp; Refund Policy
               </button>
             </div>
 
@@ -74,7 +74,7 @@ export default function Footer() {
             <div className="flex flex-col items-center sm:items-start gap-2 text-sm">
               <p className="text-white/40 text-xs uppercase tracking-widest font-medium mb-1">Policies</p>
               <Link href="/pages/shipping" className="text-white/70 hover:text-white transition-colors">Shipping</Link>
-              <Link href="/pages/refund"   className="text-white/70 hover:text-white transition-colors">Refund &amp; Exchange</Link>
+              <Link href="/pages/exchanges" className="text-white/70 hover:text-white transition-colors">Exchanges &amp; Refunds</Link>
               <Link href="/pages/privacy"  className="text-white/70 hover:text-white transition-colors">Privacy</Link>
               <Link href="/pages/terms"    className="text-white/70 hover:text-white transition-colors">Terms &amp; Conditions</Link>
             </div>
@@ -137,7 +137,7 @@ export default function Footer() {
             <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
               <Link href="/pages/terms"    className="hover:text-white/70 transition-colors">Terms</Link>
               <Link href="/pages/privacy"  className="hover:text-white/70 transition-colors">Privacy</Link>
-              <Link href="/pages/refund"   className="hover:text-white/70 transition-colors">Refund Policy</Link>
+              <Link href="/pages/exchanges" className="hover:text-white/70 transition-colors">Exchanges &amp; Refunds</Link>
               <Link href="/pages/shipping" className="hover:text-white/70 transition-colors">Shipping</Link>
             </div>
           </div>

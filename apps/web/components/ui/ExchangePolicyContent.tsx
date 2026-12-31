@@ -9,6 +9,8 @@ export interface ExchangeText {
   ack: string;
   product_line: string;
   reasons: Array<{ value: string; label: string }>;
+  /** The exchange window in days, as set in Settings. */
+  days?: number;
   whatsapp_url: string | null;
 }
 

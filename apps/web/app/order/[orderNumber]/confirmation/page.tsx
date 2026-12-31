@@ -371,7 +371,7 @@ export default function ConfirmationPage() {
             Exchange window: <strong>{order.policy_snapshot.exchange_window_days} days</strong> from delivery
           </p>
           <p style={{ color: 'var(--kb-muted)' }}>
-            Keep original packaging. WhatsApp us to initiate an exchange.
+            For a defect or the wrong item. Keep the tags and original packaging, and ask from My Account → Orders or on WhatsApp.
           </p>
         </div>
 

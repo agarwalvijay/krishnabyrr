@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useCart } from './CartContext';
+import { useSiteSettings } from '@/contexts/SiteSettingsContext';
 import { imageUrl, formatINR, type CartItem } from '@/lib/api';
 
 // ── CartDrawer ─────────────────────────────────────────────────────────────────
@@ -12,6 +13,7 @@ export default function CartDrawer() {
     open, closeCart, cart, totals, loading,
     updateItem, removeItem, applyCoupon, removeCoupon, pendingPromo,
   } = useCart();
+  const exchangeDays = useSiteSettings().exchange?.days ?? 7;
 
   const [couponInput, setCouponInput] = useState('');
   const [couponError, setCouponError] = useState('');
@@ -216,8 +218,8 @@ export default function CartDrawer() {
               Proceed to Checkout
             </Link>
             <p className="text-xs text-kb-muted text-center">
-              Inclusive of all taxes. Free exchanges within {' '}
-              <Link href="/pages/exchanges" className="underline" onClick={closeCart}>7 days</Link>.
+              Inclusive of all taxes. Exchanges for defects within{' '}
+              <Link href="/pages/exchanges" className="underline" onClick={closeCart}>{exchangeDays} days of delivery</Link>.
             </p>
           </div>
         )}

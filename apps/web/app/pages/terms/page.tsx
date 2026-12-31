@@ -55,12 +55,10 @@ export default function TermsPage() {
 
       <h2>6. Exchanges and Refunds</h2>
       <p>
-        Our standard policy offers exchanges only — no cash refunds — within the exchange window stated at the
-        time of purchase. Please refer to our <a href="/pages/refund">Refund &amp; Exchange Policy</a> for full details.
-      </p>
-      <p>
-        Refunds to the original payment source are issued only in cases where: (a) an order is cancelled by us
-        before dispatch; (b) an item is lost in transit; or (c) a significantly wrong item is delivered.
+        We offer exchanges only, for items with a manufacturing defect or different from their description,
+        within the exchange window stated at the time of purchase. Refunds to the original payment source are
+        issued only in the cases listed in our <a href="/pages/exchanges">Exchange &amp; Refund Policy</a>,
+        which sets out the full terms.
       </p>
 
       <h2>7. Shipping</h2>

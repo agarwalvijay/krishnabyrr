@@ -7,7 +7,8 @@ const SITE = 'https://krishnasbliss.com';
 // Refresh hourly. Cheap because most underlying API calls are Redis-cached.
 export const revalidate = 3600;
 
-const PAGES_SLUGS = ['terms', 'privacy', 'refund', 'shipping', 'exchanges', 'returns'];
+// /pages/refund and /pages/returns redirect to /pages/exchanges.
+const PAGES_SLUGS = ['terms', 'privacy', 'shipping', 'exchanges'];
 
 function walkCategoryTree(roots: CategoryItem[]): CategoryItem[] {
   const out: CategoryItem[] = [];

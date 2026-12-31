@@ -160,7 +160,9 @@ export default async function HomePage() {
   );
 }
 
-function ValueProps() {
+async function ValueProps() {
+  const settings = await serverFetch<PublicSettings>('/api/settings/public', { revalidate: 300 }).catch(() => null);
+  const days = settings?.exchange_text?.days ?? (Number(settings?.exchange_window_days) || 7);
   return (
     <section className="bg-white border-t border-gray-100">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-12">
@@ -178,8 +180,8 @@ function ValueProps() {
             },
             {
               icon: '🔄',
-              title: 'Easy Exchange',
-              desc: 'Not satisfied? Exchange within 7 days of delivery',
+              title: 'Exchanges for Defects',
+              desc: `A defect or the wrong item? We exchange it within ${days} days of delivery`,
             },
           ].map((item) => (
             <div key={item.title} className="space-y-2">

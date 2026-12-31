@@ -77,7 +77,7 @@ export default function ShippingPage() {
         If your order arrives damaged or is lost in transit, please WhatsApp us at <strong>+91 80766 64500</strong> within <strong>48 hours</strong>{' '}
         of the expected delivery date. We will coordinate with
         the courier and, where applicable, arrange a replacement or refund as per our{' '}
-        <a href="/pages/refund">Refund &amp; Exchange Policy</a>.
+        <a href="/pages/exchanges">Exchange &amp; Refund Policy</a>.
       </p>
 
       <h2>Address Accuracy</h2>

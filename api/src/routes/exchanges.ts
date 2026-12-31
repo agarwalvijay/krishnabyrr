@@ -71,6 +71,11 @@ router.post('/', requireCustomerAuth, async (req, res, next) => {
       return;
     }
 
+    if (order.fulfillment_status !== 'fulfilled' && order.fulfillment_status !== 'partially_fulfilled') {
+      res.status(422).json({ error: { message: 'An exchange can be asked for once the order has shipped', code: 'NOT_SHIPPED' } });
+      return;
+    }
+
     if (!order.exchange_eligible_until || new Date() > new Date(order.exchange_eligible_until)) {
       res.status(422).json({ error: { message: 'This order is no longer eligible for exchange', code: 'EXCHANGE_WINDOW_EXPIRED' } });
       return;

@@ -58,6 +58,7 @@ router.get('/public', async (_req, res, next) => {
       ack:               fillExchangeText(ex.ack, vars),
       product_line:      fillExchangeText(ex.product_line, vars),
       reasons:           ex.reasons,
+      days:              vars.days,
       whatsapp_url:      whatsappLink(vars.whatsapp)?.url ?? null,
     };
 

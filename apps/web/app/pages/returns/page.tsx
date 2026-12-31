@@ -1,11 +1,6 @@
-import { type Metadata } from 'next';
-import { redirect } from 'next/navigation';
+import { permanentRedirect } from 'next/navigation';
 
-export const metadata: Metadata = {
-  title: 'Return Policy',
-};
-
-// Return policy redirects to refund policy — they are the same document.
+// The same document as the Exchange & Refund Policy.
 export default function ReturnsPage() {
-  redirect('/pages/refund');
+  permanentRedirect('/pages/exchanges');
 }

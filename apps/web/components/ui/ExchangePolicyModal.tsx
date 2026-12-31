@@ -13,7 +13,7 @@ export default function ExchangePolicyModal({ onClose }: { onClose: () => void }
         <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[85vh] flex flex-col">
           {/* Header */}
           <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 flex-shrink-0">
-            <h2 className="font-display text-xl font-semibold text-kb-charcoal">Exchange Policy</h2>
+            <h2 className="font-display text-xl font-semibold text-kb-charcoal">Exchange &amp; Refund Policy</h2>
             <button
               onClick={onClose}
               className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors text-gray-400"

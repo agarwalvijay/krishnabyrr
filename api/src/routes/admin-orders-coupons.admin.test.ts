@@ -266,7 +266,7 @@ describe('PATCH /api/admin/orders/:id', () => {
     await testPool.query(`DELETE FROM orders WHERE id = $1`, [o.id]);
   });
 
-  it('the exchange window starts when the order ships, once', async () => {
+  it('the exchange window starts when the order ships, once, with time for delivery', async () => {
     const { rows: [o] } = await testPool.query(
       `INSERT INTO orders (
          customer_id, order_number, line_items, subtotal, discount_amount,
@@ -286,8 +286,8 @@ describe('PATCH /api/admin/orders/:id', () => {
 
     expect((await save({ fulfillment_status: 'fulfilled' })).status).toBe(200);
     const first = await until();
-    expect(first).toBeGreaterThan(6.9);
-    expect(first).toBeLessThanOrEqual(7);
+    expect(first).toBeGreaterThan(13.9); // 7 days of delivery: 7 + 7 days in transit
+    expect(first).toBeLessThanOrEqual(14);
 
     await testPool.query(`UPDATE orders SET exchange_eligible_until = NOW() + INTERVAL '3 days' WHERE id = $1`, [o.id]);
     expect((await save({ fulfillment_status: 'fulfilled', admin_notes: 'later save' })).status).toBe(200);
