@@ -31,7 +31,10 @@ router.get('/', requireAuth, async (req, res, next) => {
     const { rows } = await pool.query(
       `SELECT
          c.id, c.name, c.email, c.phone,
-         c.total_orders, c.lifetime_value,
+         (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.id
+            AND o.payment_status IN ('paid', 'refunded', 'authorized', 'pending_confirmation'))::int AS total_orders,
+         (SELECT COALESCE(SUM(COALESCE(o.captured_amount, o.total) - COALESCE(o.refunded_amount, 0)), 0)
+            FROM orders o WHERE o.customer_id = c.id AND o.payment_status IN ('paid', 'refunded'))::numeric(12,2) AS lifetime_value,
          c.phone_verified, c.is_suspended,
          c.customer_labels,
          c.marketing_email, c.marketing_whatsapp,
@@ -58,7 +61,10 @@ router.get('/export', requireAuth, async (_req, res, next) => {
     const { rows } = await pool.query(`
       SELECT
         c.id, c.name, c.email, c.phone,
-        c.total_orders, c.lifetime_value::text,
+        (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.id
+            AND o.payment_status IN ('paid', 'refunded', 'authorized', 'pending_confirmation'))::int AS total_orders,
+         (SELECT COALESCE(SUM(COALESCE(o.captured_amount, o.total) - COALESCE(o.refunded_amount, 0)), 0)
+            FROM orders o WHERE o.customer_id = c.id AND o.payment_status IN ('paid', 'refunded'))::numeric(12,2)::text AS lifetime_value,
         c.phone_verified, c.is_suspended,
         array_to_string(c.customer_labels, '|') AS labels,
         c.created_at
@@ -99,6 +105,10 @@ router.get('/:id', requireAuth, async (req, res, next) => {
     const { rows: [customer] } = await pool.query(
       `SELECT
          c.*,
+         (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.id
+            AND o.payment_status IN ('paid', 'refunded', 'authorized', 'pending_confirmation'))::int AS total_orders,
+         (SELECT COALESCE(SUM(COALESCE(o.captured_amount, o.total) - COALESCE(o.refunded_amount, 0)), 0)
+            FROM orders o WHERE o.customer_id = c.id AND o.payment_status IN ('paid', 'refunded'))::numeric(12,2) AS lifetime_value,
          a.line1, a.line2, a.city, a.state, a.pincode
        FROM customers c
        LEFT JOIN addresses a ON a.id = c.default_address_id

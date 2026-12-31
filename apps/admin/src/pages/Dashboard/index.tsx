@@ -9,6 +9,8 @@ import { api } from '../../lib/api';
 interface DashboardData {
   revenue: {
     today: string; this_month: string; all_time: string;
+    today_sales: string; month_sales: string; all_sales: string;
+    today_refunds: string; month_refunds: string; all_refunds: string;
     today_count: number; month_count: number;
   };
   orders: {
@@ -118,10 +120,12 @@ const FULFIL_COLORS: Record<string, string> = {
 // ── Stat card ─────────────────────────────────────────────────────────────────
 
 function StatCard({
-  label, value, sub, subLabel, accent, href,
+  label, value, sub, subLabel, accent, href, note,
 }: {
   label: string;
   value: string | number;
+  /** A second line under the figure, e.g. what it is made of. */
+  note?: string;
   sub?: string | number;
   subLabel?: string;
   accent?: 'teal' | 'amber' | 'red' | 'green';
@@ -138,6 +142,7 @@ function StatCard({
     <div className={`bg-white rounded-xl border border-gray-100 p-4 ${href ? 'hover:border-kb-teal/40 transition-colors' : ''}`}>
       <p className="text-xs font-medium text-kb-muted uppercase tracking-wider mb-2">{label}</p>
       <p className={`text-2xl font-semibold ${accentCls}`}>{value}</p>
+      {note && <p className="text-xs text-kb-muted mt-1">{note}</p>}
       {sub != null && (
         <p className="text-xs text-kb-muted mt-1">
           <span className="font-medium text-kb-charcoal">{sub}</span>
@@ -148,6 +153,11 @@ function StatCard({
   );
 
   return href ? <Link to={href}>{card}</Link> : card;
+}
+
+/** "₹8 sales − ₹7 refunds", shown only when there were refunds. */
+function refundNote(sales?: string, refunds?: string): string | undefined {
+  return Number(refunds) > 0 ? `${fmt(sales ?? '0')} sales − ${fmt(refunds ?? '0')} refunds` : undefined;
 }
 
 // ── Main Page ─────────────────────────────────────────────────────────────────
@@ -179,11 +189,12 @@ export default function DashboardPage() {
 
         {/* Revenue row */}
         <div>
-          <h2 className="text-xs font-semibold text-kb-muted uppercase tracking-wider mb-3">Revenue</h2>
+          <h2 className="text-xs font-semibold text-kb-muted uppercase tracking-wider mb-3">Earnings, after refunds</h2>
           <div className="grid grid-cols-3 gap-3">
             <StatCard
               label="Today"
               value={fmt(d.revenue.today)}
+              note={refundNote(d.revenue.today_sales, d.revenue.today_refunds)}
               sub={d.revenue.today_count}
               subLabel="orders"
               accent="teal"
@@ -191,6 +202,7 @@ export default function DashboardPage() {
             <StatCard
               label="This Month"
               value={fmt(d.revenue.this_month)}
+              note={refundNote(d.revenue.month_sales, d.revenue.month_refunds)}
               sub={d.revenue.month_count}
               subLabel="orders"
               accent="teal"
@@ -198,6 +210,7 @@ export default function DashboardPage() {
             <StatCard
               label="All Time"
               value={fmt(d.revenue.all_time)}
+              note={refundNote(d.revenue.all_sales, d.revenue.all_refunds)}
               accent="teal"
             />
           </div>

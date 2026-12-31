@@ -9,19 +9,39 @@ const router = Router();
 router.get('/', requireAuth, async (_req, res, next) => {
   try {
     const [revenue, orders, products, customers, recentOrders, toCapture] = await Promise.all([
-      // Revenue: today / this month / all-time (paid orders only)
+      // Earnings: today / this month / all time. Sales are the money taken on
+      // orders placed in the period (paid, including ones refunded since);
+      // refunds are those made in the period. The headline is what is left.
       pool.query<{
         today: string; this_month: string; all_time: string;
+        today_sales: string; month_sales: string; all_sales: string;
+        today_refunds: string; month_refunds: string; all_refunds: string;
         today_count: number; month_count: number;
       }>(`
+        WITH sales AS (
+          SELECT
+            COALESCE(SUM(COALESCE(captured_amount, total)) FILTER (WHERE created_at >= CURRENT_DATE),              0) AS today,
+            COALESCE(SUM(COALESCE(captured_amount, total)) FILTER (WHERE created_at >= date_trunc('month', NOW())), 0) AS month,
+            COALESCE(SUM(COALESCE(captured_amount, total)),                                                         0) AS all_time,
+            COUNT(*) FILTER (WHERE created_at >= CURRENT_DATE)::int                                                    AS today_count,
+            COUNT(*) FILTER (WHERE created_at >= date_trunc('month', NOW()))::int                                      AS month_count
+          FROM orders
+          WHERE payment_status IN ('paid', 'refunded')
+        ), refunds AS (
+          SELECT
+            COALESCE(SUM(amount) FILTER (WHERE created_at >= CURRENT_DATE),              0) AS today,
+            COALESCE(SUM(amount) FILTER (WHERE created_at >= date_trunc('month', NOW())), 0) AS month,
+            COALESCE(SUM(amount),                                                         0) AS all_time
+          FROM order_refunds
+        )
         SELECT
-          COALESCE(SUM(total) FILTER (WHERE created_at >= CURRENT_DATE),                    0)::numeric AS today,
-          COALESCE(SUM(total) FILTER (WHERE created_at >= date_trunc('month', NOW())),       0)::numeric AS this_month,
-          COALESCE(SUM(total),                                                               0)::numeric AS all_time,
-          COUNT(*)  FILTER (WHERE created_at >= CURRENT_DATE)::int                            AS today_count,
-          COUNT(*)  FILTER (WHERE created_at >= date_trunc('month', NOW()))::int              AS month_count
-        FROM orders
-        WHERE payment_status = 'paid'
+          (s.today    - r.today)::numeric    AS today,
+          (s.month    - r.month)::numeric    AS this_month,
+          (s.all_time - r.all_time)::numeric AS all_time,
+          s.today::numeric AS today_sales,  s.month::numeric AS month_sales,  s.all_time::numeric AS all_sales,
+          r.today::numeric AS today_refunds, r.month::numeric AS month_refunds, r.all_time::numeric AS all_refunds,
+          s.today_count, s.month_count
+        FROM sales s, refunds r
       `),
 
       // Order counts by status
