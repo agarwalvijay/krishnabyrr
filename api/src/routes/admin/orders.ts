@@ -607,7 +607,22 @@ router.get('/:id', requireAuth, async (req, res, next) => {
       [order.id]
     );
 
-    res.json({ data: { ...order, exchanges, refunds } });
+    // Each item with the product's main photo as it is now (the order keeps
+    // only a snapshot of the name and price) and whether the product still exists.
+    const ids = [...new Set((order.line_items ?? []).map((li: { product_id: string }) => li.product_id))];
+    const { rows: pics } = ids.length ? await pool.query<{ id: string; image: string | null }>(
+      `SELECT p.id,
+              (SELECT gcs_path FROM product_images WHERE product_id = p.id
+               ORDER BY is_primary DESC, display_order, created_at LIMIT 1) AS image
+       FROM products p WHERE p.id = ANY($1::uuid[])`,
+      [ids]
+    ) : { rows: [] };
+    const pic = new Map(pics.map((r) => [r.id, r.image]));
+    const line_items = (order.line_items ?? []).map((li: { product_id: string }) => ({
+      ...li, image: pic.get(li.product_id) ?? null, product_exists: pic.has(li.product_id),
+    }));
+
+    res.json({ data: { ...order, line_items, exchanges, refunds } });
   } catch (err) { next(err); }
 });
 

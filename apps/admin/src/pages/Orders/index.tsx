@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import AdminLayout from '../../components/Layout/AdminLayout';
-import { api } from '../../lib/api';
+import { api, imageUrl } from '../../lib/api';
 import { useDebounce } from '../../lib/hooks';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -31,12 +31,24 @@ interface OrderRow {
   phonepe_payment_id: string | null;
 }
 
+interface LineItem {
+  product_id: string;
+  name: string;
+  sku: string;
+  quantity: number;
+  unit_price: number | string;
+  mrp?: number | string | null;
+  line_total: number | string;
+  image?: string | null;
+  product_exists?: boolean;
+}
+
 interface OrderDetail extends OrderRow {
   subtotal: string;
   discount_amount: string;
   shipping_amount: string;
   gst_amount: string;
-  line_items: unknown[];
+  line_items: LineItem[];
   shipping_address: Record<string, string>;
   admin_notes: string | null;
   fulfilled_at: string | null;
@@ -179,6 +191,44 @@ function courierLink(courier: string, number: string): string {
   const c = COURIERS.find((x) => x.name === courier);
   const n = number.trim();
   return c?.link && n ? c.link(encodeURIComponent(n)) : '';
+}
+
+/** What was bought: photo, name, SKU, quantity and price. */
+function OrderItems({ items }: { items: LineItem[] }) {
+  if (items.length === 0) return null;
+  const count = items.reduce((n, li) => n + Number(li.quantity), 0);
+  return (
+    <section>
+      <h3 className="text-sm font-semibold text-kb-charcoal mb-3">Items <span className="font-normal text-kb-muted">({count})</span></h3>
+      <ul className="divide-y divide-gray-100 border border-gray-100 rounded-lg">
+        {items.map((li, i) => {
+          const unit = Number(li.unit_price);
+          const mrp = li.mrp != null ? Number(li.mrp) : null;
+          return (
+            <li key={`${li.product_id}-${i}`} className="flex items-center gap-3 p-3">
+              <div className="w-14 h-[70px] rounded-md overflow-hidden bg-gray-100 flex-shrink-0">
+                {li.image && <img src={imageUrl(li.image)} alt="" className="w-full h-full object-cover" />}
+              </div>
+              <div className="flex-1 min-w-0">
+                {li.product_exists ? (
+                  <a href={`/products/${li.product_id}/edit`} target="_blank" rel="noopener noreferrer"
+                    className="block text-sm font-medium text-kb-charcoal hover:text-kb-teal truncate" title={li.name}>{li.name}</a>
+                ) : (
+                  <p className="text-sm font-medium text-kb-charcoal truncate" title={li.name}>{li.name}</p>
+                )}
+                <p className="text-xs text-kb-muted font-mono">{li.sku}{li.product_exists === false && <span className="font-sans"> · product deleted</span>}</p>
+                <p className="text-xs text-kb-muted mt-0.5">
+                  {li.quantity} × {fmt(unit)}
+                  {mrp != null && mrp > unit + 0.001 && <span className="ml-1.5 line-through">{fmt(mrp)}</span>}
+                </p>
+              </div>
+              <p className="text-sm font-medium text-kb-charcoal whitespace-nowrap">{fmt(li.line_total)}</p>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
 }
 
 // ── Order Detail Slide-Over ───────────────────────────────────────────────────
@@ -397,8 +447,9 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
 
         {order && (
           <div className="flex-1 px-5 py-5 grid grid-cols-1 lg:grid-cols-2 lg:grid-rows-[auto_1fr] gap-x-8 gap-y-6 items-start">
-            {/* The order: what it comes to and where it goes */}
+            {/* The order: what was bought, what it comes to and where it goes */}
             <div className="space-y-6 lg:col-start-1 lg:row-start-1">
+            <OrderItems items={order.line_items ?? []} />
             {/* Totals */}
             <section>
               <h3 className="text-sm font-semibold text-kb-charcoal mb-3">Order Summary</h3>

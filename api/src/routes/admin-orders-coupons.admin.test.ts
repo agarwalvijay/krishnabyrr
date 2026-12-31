@@ -159,6 +159,31 @@ describe('GET /api/admin/orders/:id', () => {
     expect(res.body.data.id).toBe(orderId);
   });
 
+  it("gives each item the product's main photo, and says when a product is gone", async () => {
+    const { rows: [p] } = await testPool.query(
+      "INSERT INTO products (name, slug, sku, mrp, status, stock_qty) VALUES ('Item Photo', 'item-photo', 'KB-ITEM-PHOTO', 1000, 'active', 1) RETURNING id");
+    await testPool.query(
+      `INSERT INTO product_images (product_id, gcs_path, display_order, is_primary)
+       VALUES ($1, '/u/second.webp', 1, false), ($1, '/u/main.webp', 0, true)`, [p.id]);
+    const gone = '00000000-0000-4000-8000-000000000001';
+    const items = [
+      { product_id: p.id, name: 'Item Photo', sku: 'KB-ITEM-PHOTO', quantity: 2, unit_price: 900, line_total: 1800 },
+      { product_id: gone, name: 'Old piece', sku: 'KB-OLD', quantity: 1, unit_price: 500, line_total: 500 },
+    ];
+    await testPool.query('UPDATE orders SET line_items = $1 WHERE id = $2', [JSON.stringify(items), orderId]);
+    try {
+      const res = await request(app).get(`/api/admin/orders/${orderId}`).set('Authorization', `Bearer ${adminToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.line_items).toEqual([
+        expect.objectContaining({ product_id: p.id, quantity: 2, image: '/u/main.webp', product_exists: true }),
+        expect.objectContaining({ product_id: gone, image: null, product_exists: false }),
+      ]);
+    } finally {
+      await testPool.query("UPDATE orders SET line_items = '[]' WHERE id = $1", [orderId]);
+      await testPool.query('DELETE FROM products WHERE id = $1', [p.id]);
+    }
+  });
+
   it('returns 404 for non-existent order', async () => {
     const res = await request(app)
       .get('/api/admin/orders/KB-NONEXISTENT-999')
