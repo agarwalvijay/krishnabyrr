@@ -274,8 +274,8 @@ export function OccasionTilesForm({ defaultValues, onSave, isSaving, tagsData, t
 
       <FieldGroup title="Tiles">
         <p className="text-xs text-kb-muted mb-2">
-          Each tile opens the shop filtered by its tag. Without a picture of its own, a tile uses the
-          newest product's photo. A tag with no products on sale is left out until it has some.
+          Each tile opens the shop filtered by its tag. Without a picture of its own, a tile uses a
+          photo of one of its newest products, one no other tile shows. A tag with no products on sale is left out until it has some.
         </p>
         <ul className="space-y-2">
           {tiles.map((t, i) => {
@@ -326,7 +326,7 @@ export function OccasionTilesForm({ defaultValues, onSave, isSaving, tagsData, t
 
   const preview = (
     <PreviewPane device={device} onDevice={setDevice}
-      note="Drawn as the shop shows it. A tile without its own picture uses the newest product's photo on the shop; here it shows the plain teal card. Tags with no products on sale are left out.">
+      note="Drawn as the shop shows it. A tile without its own picture uses a product photo on the shop, a different one for each tile; here it shows the plain teal card. Tags with no products on sale are left out.">
       <div style={{ padding: phone ? '48px 16px' : '64px 24px' }}>
         <SectionHeading heading={heading || 'Shop by occasion'} subheading={subheading || undefined} />
         {showing.length === 0 ? (

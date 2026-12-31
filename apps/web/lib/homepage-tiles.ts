@@ -39,8 +39,11 @@ export async function resolveFabricTiles(payload: FabricTilesPayload): Promise<T
 
 /**
  * "Shop by occasion": a tile per chosen tag that has live products, linking
- * to the shop filtered by it. A tile without its own picture uses the newest
- * product's photo.
+ * to the shop filtered by it. A tile without its own picture uses a product
+ * photo. A product often carries several occasions, so tiles in order take
+ * the first photo no tile before them has: the newest products' main photos
+ * first, then their second photos, then any other photo of theirs. Only when
+ * every photo is taken does a tile repeat one.
  */
 export async function resolveOccasionTiles(payload: OccasionTilesPayload): Promise<Tile[]> {
   const groups = await serverFetch<Record<string, TagGroupData>>('/api/tags', { revalidate: 300 })
@@ -50,25 +53,57 @@ export async function resolveOccasionTiles(payload: OccasionTilesPayload): Promi
     if (!g.is_filter) continue; // the shop only filters by these groups
     for (const tag of g.tags ?? []) byId.set(tag.id, { tag, group });
   }
-  const tiles = await Promise.all((payload.tiles ?? []).map(async (t): Promise<Tile | null> => {
+
+  const shown = (payload.tiles ?? []).flatMap((t) => {
     const found = byId.get(t.tag_id);
-    const count = found?.tag.product_count ?? 0;
-    if (!found || count === 0) return null;
-    let image = t.image ? imageUrl(t.image) : undefined;
-    if (!image) {
-      const { data } = await serverFetchList<ProductListItem>(
-        `/api/products?tags=${encodeURIComponent(t.tag_id)}&sort=newest&limit=1`, { revalidate: 300 },
-      ).catch(() => ({ data: [] as ProductListItem[] }));
-      const path = data[0]?.primary_image?.gcs_path;
-      if (path) image = imageUrl(path);
+    return found && (found.tag.product_count ?? 0) > 0 ? [{ t, found }] : [];
+  });
+
+  // Each tile's products, fetched together; the photos are shared out below.
+  const products = await Promise.all(shown.map(({ t }) => t.image
+    ? Promise.resolve([] as ProductListItem[])
+    : serverFetchList<ProductListItem>(
+        `/api/products?tags=${encodeURIComponent(t.tag_id)}&sort=newest&limit=12`, { revalidate: 300 },
+      ).then((r) => r.data).catch(() => [] as ProductListItem[])));
+
+  // Pictures chosen in the admin are never reused for another tile.
+  const used = new Set(shown.flatMap(({ t }) => (t.image ? [t.image] : [])));
+  const extra = new Map<string, Promise<string[]>>(); // slug → all its photos
+
+  const tiles: Tile[] = [];
+  for (let i = 0; i < shown.length; i++) {
+    const { t, found } = shown[i];
+    let path: string | undefined = t.image ?? undefined;
+    if (!path) {
+      const list = products[i];
+      const first = [
+        ...list.map((p) => p.primary_image?.gcs_path),
+        ...list.map((p) => p.second_image?.gcs_path),
+      ].filter((x): x is string => !!x);
+      path = first.find((x) => !used.has(x));
+      if (!path) {
+        // Every main and second photo is taken: look at the rest of each
+        // product's photos (few products in this tag, or only one).
+        for (const p of list.slice(0, 4)) {
+          if (!extra.has(p.slug)) {
+            extra.set(p.slug, serverFetch<{ images?: Array<{ gcs_path: string }> }>(
+              `/api/products/${encodeURIComponent(p.slug)}`, { revalidate: 300 },
+            ).then((d) => (d.images ?? []).map((im) => im.gcs_path)).catch(() => []));
+          }
+          path = (await extra.get(p.slug)!).find((x) => !used.has(x));
+          if (path) break;
+        }
+      }
+      path ??= first[0];
     }
-    return {
+    if (path) used.add(path);
+    tiles.push({
       key: t.tag_id,
       label: t.label?.trim() || found.tag.value,
       href: `/shop?${new URLSearchParams({ [found.group]: found.tag.value })}`,
-      image,
-      count,
-    };
-  }));
-  return tiles.filter((t): t is Tile => t !== null);
+      image: path ? imageUrl(path) : undefined,
+      count: found.tag.product_count ?? 0,
+    });
+  }
+  return tiles;
 }
