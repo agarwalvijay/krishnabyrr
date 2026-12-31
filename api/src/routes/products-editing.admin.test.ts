@@ -175,7 +175,7 @@ describe('product list: what still needs attention', () => {
     expect(ids(await list('missing=category'))).not.toContain(priced.id);
     expect(ids(await list('missing=photos,price,category'))).toContain(bare.id);
     expect(noPrice.meta.attention.price).toBeGreaterThanOrEqual(1);
-    expect(Object.keys(noPrice.meta.attention).sort()).toEqual(['category', 'photos', 'price']);
+    expect(Object.keys(noPrice.meta.attention).sort()).toEqual(['category', 'hsn', 'photos', 'price']);
   });
 
   test('category includes its subcategories', async () => {
@@ -192,7 +192,7 @@ describe('product list: what still needs attention', () => {
 
 describe('POST /api/admin/products/bulk-status', () => {
   test('changes what it can and lists the products without a price it skipped', async () => {
-    const a = (await create({ name: 'Bulk Priced', mrp: 900 })).body.data;
+    const a = (await create({ name: 'Bulk Priced', mrp: 900, hsn_code: '5007' })).body.data;
     const b = (await create({ name: 'Bulk No Price' })).body.data;
     const res = await request(app).post('/api/admin/products/bulk-status').set(auth())
       .send({ ids: [a.id, b.id], status: 'active' });
@@ -280,5 +280,63 @@ describe('"Only N left" labels', () => {
 
     const list = await request(app).get('/api/products?limit=1');
     expect(list.body.data[0]).toHaveProperty('low_stock_threshold');
+  });
+});
+
+describe('HSN codes from categories', () => {
+  const cat = async (name: string, hsn_code?: string, parent_id?: string) =>
+    (await request(app).post('/api/admin/categories').set(auth()).send({ name, hsn_code, parent_id })).body.data;
+  const setCats = (id: string, ids: string[]) =>
+    request(app).put(`/api/admin/products/${id}/categories`).set(auth()).send({ category_ids: ids });
+  const hsnOf = async (id: string) =>
+    (await testPool.query('SELECT hsn_code FROM products WHERE id = $1', [id])).rows[0].hsn_code;
+
+  test('a category takes an HSN code of 4 to 8 digits, or none', async () => {
+    expect((await request(app).post('/api/admin/categories').set(auth()).send({ name: 'HSN Bad', hsn_code: '50A7' })).status).toBe(422);
+    const c = await cat('HSN Ok', '5007');
+    expect(c.hsn_code).toBe('5007');
+    const cleared = await request(app).put(`/api/admin/categories/${c.id}`).set(auth()).send({ hsn_code: '' });
+    expect(cleared.body.data.hsn_code).toBeNull();
+  });
+
+  test("a product with no code takes its category's; its own code stays", async () => {
+    const silk = await cat('HSN Silk', '5007');
+    const plain = await cat('HSN Plain');
+    const p = (await create({ name: 'HSN Takes Category' })).body.data;
+    const res = await setCats(p.id, [plain.id, silk.id]);
+    expect(res.body.data.hsn_code).toBe('5007');
+    expect(await hsnOf(p.id)).toBe('5007');
+
+    const own = (await create({ name: 'HSN Own Code', hsn_code: '5208' })).body.data;
+    await setCats(own.id, [silk.id]);
+    expect(await hsnOf(own.id)).toBe('5208');
+  });
+
+  test("a subcategory's own code comes first, then its parent's", async () => {
+    const top = await cat('HSN Wool Top', '5112');
+    const sub = await cat('HSN Pashmina Sub', '5111', top.id);
+    const bare = await cat('HSN Bare Sub', undefined, top.id);
+    const a = (await create({ name: 'HSN Sub First' })).body.data;
+    await setCats(a.id, [top.id, sub.id]);
+    expect(await hsnOf(a.id)).toBe('5111');
+    const b = (await create({ name: 'HSN From Parent' })).body.data;
+    await setCats(b.id, [bare.id]);
+    expect(await hsnOf(b.id)).toBe('5112');
+  });
+
+  test('going live needs an HSN code; the category gives one if it can', async () => {
+    const silk = await cat('HSN Live Silk', '5007');
+    const fromCat = (await create({ name: 'HSN Live From Cat', mrp: 900 })).body.data;
+    await testPool.query('INSERT INTO product_categories (product_id, category_id) VALUES ($1, $2)', [fromCat.id, silk.id]);
+    const none = (await create({ name: 'HSN Live None', mrp: 900 })).body.data;
+    const res = await request(app).post('/api/admin/products/bulk-status').set(auth())
+      .send({ ids: [fromCat.id, none.id], status: 'active' });
+    expect(res.body.data.updated).toEqual([fromCat.id]);
+    expect(res.body.data.skipped).toEqual([{ id: none.id, name: 'HSN Live None', reason: 'No HSN code' }]);
+    expect(await hsnOf(fromCat.id)).toBe('5007');
+
+    const list = await request(app).get('/api/admin/products?missing=hsn&limit=100').set(auth());
+    expect(list.body.data.map((p: { id: string }) => p.id)).toContain(none.id);
+    expect(list.body.meta.attention.hsn).toBeGreaterThan(0);
   });
 });

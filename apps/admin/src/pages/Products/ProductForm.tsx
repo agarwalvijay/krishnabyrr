@@ -7,6 +7,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDropzone, type FileRejection } from 'react-dropzone';
 import toast from 'react-hot-toast';
 import AdminLayout from '../../components/Layout/AdminLayout';
+import { HsnDatalist, hsnLabel } from '../../lib/hsn';
 import { api, imageUrl } from '../../lib/api';
 import { formatINR, discountPct } from '../../lib/format';
 import { toSlug, slugFollowsName } from '../../lib/slug';
@@ -742,6 +743,34 @@ export default function ProductForm() {
     queryKey: ['collections'],
     queryFn: () => api.get('/collections').then((r) => r.data.data),
   });
+  // Flat, with HSN codes: a product without its own code takes its category's.
+  const { data: adminCategories = [] } = useQuery<Array<{ id: string; name: string; parent_id: string | null; hsn_code: string | null }>>({
+    queryKey: ['admin-categories'],
+    queryFn: () => api.get('/admin/categories').then((r) => r.data.data),
+    staleTime: 5 * 60 * 1000,
+  });
+  /** The HSN code the chosen categories give, as the server picks it: a category's own before its parent's, a subcategory first. */
+  const categoryHsn = (ids: string[]): { code: string; from: string } | null => {
+    const byId = new Map(adminCategories.map((c) => [c.id, c]));
+    const found = ids.map((id) => byId.get(id)).filter(Boolean).flatMap((c) => {
+      const own = c!.hsn_code?.trim();
+      const parent = c!.parent_id ? byId.get(c!.parent_id)?.hsn_code?.trim() : '';
+      const code = own || parent;
+      return code ? [{ code, from: c!.name, rank: (own ? 0 : 2) + (c!.parent_id ? 0 : 1) }] : [];
+    });
+    found.sort((a, b) => a.rank - b.rank || a.from.localeCompare(b.from));
+    return found[0] ?? null;
+  };
+  const toggleCategory = (id: string) => {
+    const next = selCategories.includes(id) ? selCategories.filter((x) => x !== id) : [...selCategories, id];
+    setSelCategories(next);
+    const got = categoryHsn(next);
+    if (got && !String(getValues('hsn_code') ?? '').trim()) {
+      setValue('hsn_code', got.code, { shouldDirty: true });
+      toast.success(`HSN code ${got.code} filled in from ${got.from}`);
+    }
+  };
+
   const { data: badgesData = [] } = useQuery<Array<{ id: string; name: string; hex_color: string; text_color: string }>>({
     queryKey: ['admin-badges'],
     queryFn: () => api.get('/admin/badges').then((r) => r.data.data ?? []),
@@ -931,7 +960,19 @@ export default function ProductForm() {
         </ol>
 
         <form onSubmit={handleSubmit(
-          (data) => saveMutation.mutate(data),
+          (data) => {
+            // Going live needs an HSN code: the product's own or its category's.
+            if (data.status === 'active' && !String(data.hsn_code ?? '').trim()) {
+              const fromCat = categoryHsn(selCategories);
+              if (!fromCat) {
+                setActiveTab(STEPS.indexOf('Price'));
+                toast.error('Add the HSN code before making the product live');
+                return;
+              }
+              data = { ...data, hsn_code: fromCat.code };
+            }
+            saveMutation.mutate(data);
+          },
           (errs) => {
             // Jump to the step with the first error so it can be seen
             const firstErrorField = Object.keys(errs)[0];
@@ -1072,9 +1113,19 @@ export default function ProductForm() {
 
               <div>
                 <label className="block text-sm font-medium text-kb-charcoal mb-1">
-                  HSN Code <span className="text-xs font-normal text-kb-muted">(optional)</span>
+                  HSN Code <span className="text-xs font-normal text-kb-muted">(for GST; needed to go live)</span>
                 </label>
-                <input type="text" {...register('hsn_code')} placeholder="5007" className="max-w-[200px]" />
+                <input type="text" list="hsn-options" inputMode="numeric" {...register('hsn_code')} placeholder="e.g. 5007" className="max-w-[200px]" />
+                <HsnDatalist />
+                <p className="mt-1 text-xs text-kb-muted">
+                  {(() => {
+                    const code = String(watch('hsn_code') ?? '').trim();
+                    const fromCat = categoryHsn(selCategories);
+                    if (code) return hsnLabel(code) ?? 'Your own code.';
+                    if (fromCat) return `Will be ${fromCat.code} (${hsnLabel(fromCat.code) ?? fromCat.from}), from ${fromCat.from}.`;
+                    return 'Pick from the list, or choose a category under Organise that has one.';
+                  })()}
+                </p>
               </div>
 
               {/* Price preview */}
@@ -1166,9 +1217,7 @@ export default function ProductForm() {
                         <div key={node.id} style={{ paddingLeft: depth * 16 }}>
                           <button
                             type="button"
-                            onClick={() => setSelCategories((prev) =>
-                              prev.includes(node.id) ? prev.filter((x) => x !== node.id) : [...prev, node.id]
-                            )}
+                            onClick={() => toggleCategory(node.id)}
                             className={`px-2.5 py-1 rounded-full text-xs border transition-colors ${
                               depth === 0 ? 'font-medium' : ''
                             } ${

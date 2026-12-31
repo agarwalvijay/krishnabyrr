@@ -41,7 +41,7 @@ interface ProductsResponse {
   meta: {
     total: number; page: number; limit: number; pages: number;
     /** Products (archived aside) missing each thing, whatever the filters. */
-    attention?: { photos: number; price: number; category: number };
+    attention?: { photos: number; price: number; category: number; hsn: number };
   };
 }
 
@@ -506,10 +506,11 @@ function RowMenu({ children }: { children: (close: () => void) => React.ReactNod
 }
 const menuItem = 'block w-full text-left px-3 py-1.5 hover:bg-gray-50 text-kb-charcoal';
 
-const ATTENTION: Array<{ key: 'photos' | 'price' | 'category'; label: string }> = [
+const ATTENTION: Array<{ key: 'photos' | 'price' | 'category' | 'hsn'; label: string }> = [
   { key: 'photos',   label: 'No photos' },
   { key: 'price',    label: 'No price' },
   { key: 'category', label: 'No category' },
+  { key: 'hsn',      label: 'No HSN code' },
 ];
 
 export default function ProductList() {

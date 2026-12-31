@@ -10,6 +10,14 @@ import { toSlug, uniqueCategorySlug } from '../../utils/slug';
 
 const router = Router();
 
+/** A category's HSN code: 4 to 8 digits, or none. undefined when the value is not one. */
+function hsnValue(v: unknown): string | null | undefined {
+  if (v == null || (typeof v === 'string' && v.trim() === '')) return null;
+  const s = String(v).trim();
+  return /^\d{4,8}$/.test(s) ? s : undefined;
+}
+const BAD_HSN = { error: { message: 'The HSN code should be 4 to 8 digits', code: 'VALIDATION_ERROR' } };
+
 const UPLOAD_DIR = path.resolve(__dirname, '../../../uploads');
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
@@ -40,6 +48,8 @@ router.post('/', requireAuth, async (req, res, next) => {
   try {
     const { name, parent_id, description, banner_img, banner_height = 'md', meta_title, meta_desc, nav_order = 0, is_active = true, is_nav = true } =
       req.body as Record<string, unknown>;
+    const hsn = hsnValue((req.body as Record<string, unknown>).hsn_code);
+    if (hsn === undefined) { res.status(422).json(BAD_HSN); return; }
 
     if (!name || typeof name !== 'string') {
       res.status(422).json({ error: { message: '`name` is required', code: 'VALIDATION_ERROR' } });
@@ -49,10 +59,10 @@ router.post('/', requireAuth, async (req, res, next) => {
     const slug = await uniqueCategorySlug(toSlug(name as string));
 
     const { rows: [cat] } = await pool.query(
-      `INSERT INTO categories (name, slug, parent_id, description, banner_img, banner_height, meta_title, meta_desc, nav_order, is_active, is_nav)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
+      `INSERT INTO categories (name, slug, parent_id, description, banner_img, banner_height, meta_title, meta_desc, nav_order, is_active, is_nav, hsn_code)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
       [name, slug, parent_id ?? null, description ?? null, banner_img ?? null, banner_height,
-       meta_title ?? null, meta_desc ?? null, nav_order, is_active, is_nav]
+       meta_title ?? null, meta_desc ?? null, nav_order, is_active, is_nav, hsn]
     );
     res.status(201).json({ data: cat });
   } catch (err) { next(err); }
@@ -69,7 +79,12 @@ router.put('/:id', requireAuth, async (req, res, next) => {
     }
 
     const body = req.body as Record<string, unknown>;
-    const ALLOWED = ['name', 'slug', 'parent_id', 'description', 'banner_img', 'banner_height', 'meta_title', 'meta_desc', 'nav_order', 'is_active', 'is_nav'] as const;
+    if (body.hsn_code !== undefined) {
+      const hsn = hsnValue(body.hsn_code);
+      if (hsn === undefined) { res.status(422).json(BAD_HSN); return; }
+      body.hsn_code = hsn;
+    }
+    const ALLOWED = ['name', 'slug', 'parent_id', 'description', 'banner_img', 'banner_height', 'meta_title', 'meta_desc', 'nav_order', 'is_active', 'is_nav', 'hsn_code'] as const;
     const setClauses: string[] = [];
     const params: unknown[] = [];
     let i = 1;

@@ -69,7 +69,33 @@ const MISSING: Record<string, string> = {
   photos:   'NOT EXISTS (SELECT 1 FROM product_images pim WHERE pim.product_id = p.id)',
   price:    'p.mrp IS NULL',
   category: 'NOT EXISTS (SELECT 1 FROM product_categories pcm WHERE pcm.product_id = p.id)',
+  hsn:      "COALESCE(p.hsn_code, '') = ''",
 };
+
+/**
+ * Gives products with no HSN code the one of their categories: a category's
+ * own code before its parent's, a subcategory before a top one. Products
+ * that have a code keep it. Returns the ids that got one.
+ */
+async function fillHsnFromCategories(ids: string[]): Promise<string[]> {
+  if (!ids.length) return [];
+  const { rows } = await pool.query<{ id: string }>(
+    `UPDATE products p SET hsn_code = x.hsn, updated_at = NOW()
+       FROM (
+         SELECT DISTINCT ON (pc.product_id) pc.product_id,
+                COALESCE(NULLIF(c.hsn_code, ''), NULLIF(par.hsn_code, '')) AS hsn
+           FROM product_categories pc
+           JOIN categories c ON c.id = pc.category_id
+           LEFT JOIN categories par ON par.id = c.parent_id
+          WHERE pc.product_id = ANY($1::uuid[])
+            AND COALESCE(NULLIF(c.hsn_code, ''), NULLIF(par.hsn_code, '')) IS NOT NULL
+          ORDER BY pc.product_id, (NULLIF(c.hsn_code, '') IS NULL), (c.parent_id IS NULL), c.name
+       ) x
+      WHERE p.id = x.product_id AND COALESCE(p.hsn_code, '') = ''
+      RETURNING p.id`,
+    [ids]);
+  return rows.map((r) => r.id);
+}
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // ── GET /api/admin/products ───────────────────────────────────────────────────
@@ -392,11 +418,14 @@ router.post('/bulk-status', requireAuth, async (req, res, next) => {
       res.status(422).json({ error: { message: 'status must be active, draft or archived', code: 'VALIDATION_ERROR' } });
       return;
     }
-    const { rows: found } = await pool.query<{ id: string; name: string; mrp: string | null }>(
-      'SELECT id, name, mrp FROM products WHERE id = ANY($1::uuid[])', [ids]);
+    // Going live needs a price and an HSN code (for the GST returns); a
+    // product without a code first takes its category's.
+    if (status === 'active') await fillHsnFromCategories(ids as string[]);
+    const { rows: found } = await pool.query<{ id: string; name: string; mrp: string | null; hsn_code: string | null }>(
+      'SELECT id, name, mrp, hsn_code FROM products WHERE id = ANY($1::uuid[])', [ids]);
     const skipped = found
-      .filter((p) => status === 'active' && p.mrp == null)
-      .map((p) => ({ id: p.id, name: p.name, reason: 'No price yet' }));
+      .filter((p) => status === 'active' && (p.mrp == null || !p.hsn_code?.trim()))
+      .map((p) => ({ id: p.id, name: p.name, reason: p.mrp == null ? 'No price yet' : 'No HSN code' }));
     const skip = new Set(skipped.map((s) => s.id));
     const toUpdate = found.filter((p) => !skip.has(p.id)).map((p) => p.id);
     let updated: string[] = [];
@@ -1027,7 +1056,12 @@ router.put('/:id/categories', requireAuth, async (req, res, next) => {
       await client.query('COMMIT');
     } catch (err) { await client.query('ROLLBACK'); throw err; }
     finally { client.release(); }
-    res.json({ data: { category_ids } });
+    const filled = await fillHsnFromCategories([id]);
+    let hsn_code: string | null | undefined;
+    if (filled.length) {
+      ({ rows: [{ hsn_code }] } = await pool.query('SELECT hsn_code FROM products WHERE id = $1', [id]));
+    }
+    res.json({ data: { category_ids, ...(hsn_code ? { hsn_code } : {}) } });
   } catch (err) { next(err); }
 });
 

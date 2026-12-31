@@ -6,6 +6,7 @@ import { z } from 'zod';
 import toast from 'react-hot-toast';
 import AdminLayout from '../../components/Layout/AdminLayout';
 import { api, imageUrl } from '../../lib/api';
+import { HsnDatalist, hsnLabel } from '../../lib/hsn';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -28,6 +29,7 @@ interface Category {
   banner_height: BannerHeight;
   is_active: boolean;
   is_nav: boolean;
+  hsn_code: string | null;
   sort_order: number;
   product_count: number;
   children?: Category[];
@@ -37,6 +39,7 @@ interface Category {
 
 const categorySchema = z.object({
   name:        z.string().min(1, 'Name is required').max(120),
+  hsn_code:    z.string().trim().regex(/^(\d{4,8})?$/, '4 to 8 digits').optional(),
   slug:        z.string().min(1).max(120).regex(/^[a-z0-9-]+$/, 'Lowercase letters, numbers and hyphens only').optional().or(z.literal('')),
   parent_id:   z.string().nullable().optional(),
   description: z.string().max(500).optional().or(z.literal('')),
@@ -109,6 +112,7 @@ function CategorySlideOver({ category, allFlat, onClose }: SlideOverProps) {
       slug:        category?.slug        ?? '',
       parent_id:   category?.parent_id   ?? null,
       description: category?.description ?? '',
+      hsn_code:    category?.hsn_code    ?? '',
       sort_order:  category?.sort_order  ?? 0,
       is_active:   category?.is_active   ?? true,
       is_nav:      category?.is_nav      ?? true,
@@ -249,6 +253,21 @@ function CategorySlideOver({ category, allFlat, onClose }: SlideOverProps) {
                 className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-kb-teal resize-none"
               />
               {errors.description && <p className="mt-1 text-xs text-kb-error">{errors.description.message}</p>}
+            </div>
+
+            {/* HSN code */}
+            <div>
+              <label className="block text-sm font-medium text-kb-charcoal mb-1">
+                HSN code <span className="text-xs font-normal text-kb-muted">(for GST)</span>
+              </label>
+              <input type="text" list="hsn-options" inputMode="numeric" {...register('hsn_code')} placeholder="e.g. 5007" className="max-w-[200px]" />
+              <HsnDatalist />
+              {errors.hsn_code
+                ? <p className="mt-1 text-xs text-kb-error">{errors.hsn_code.message}</p>
+                : <p className="mt-1 text-xs text-kb-muted">
+                    {hsnLabel(watch('hsn_code')) ? `${hsnLabel(watch('hsn_code'))}. ` : ''}
+                    Products in this category that have no HSN code take this one. Subcategories without their own take it too.
+                  </p>}
             </div>
 
             {/* Sort order */}
@@ -417,6 +436,9 @@ function CategoryRow({ node, depth, onEdit, onToggleActive, toggling }: RowProps
           </span>
           {node.is_nav && (
             <span className="text-xs text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded">nav</span>
+          )}
+          {node.hsn_code && (
+            <span className="text-xs text-kb-teal bg-kb-teal/10 px-1.5 py-0.5 rounded" title={hsnLabel(node.hsn_code) ?? 'HSN code'}>HSN {node.hsn_code}</span>
           )}
         </div>
       </td>
