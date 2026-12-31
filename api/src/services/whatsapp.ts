@@ -208,6 +208,24 @@ async function sendTemplate(
 
   const to = toE164India(phone);
 
+  // WhatsApp refuses a template with an empty value, or a line break, tab or
+  // more than four spaces in a row in one (131008 / 132018). Tidy what can be
+  // tidied; record an empty one as failed here, with a reason, not at Meta.
+  for (const c of components) {
+    for (const p of c.parameters) p.text = String(p.text ?? '').replace(/[\n\t]+/g, ' ').replace(/ {5,}/g, '    ');
+  }
+  const empty = components.filter((c) => c.type === 'body').flatMap((c) => c.parameters).findIndex((p) => !p.text.trim());
+  if (empty >= 0) {
+    console.warn(`[whatsapp] "${templateName}" to ${to} not sent: body value {{${empty + 1}}} is empty`);
+    await pool.query(
+      `INSERT INTO whatsapp_notifications (phone, template_name, status, error_msg, metadata, body_params)
+       VALUES ($1, $2, 'failed', $3, $4, $5)`,
+      [to, templateName, `Not sent: value {{${empty + 1}}} was empty`, metadata ? JSON.stringify(metadata) : null,
+       JSON.stringify(components.filter((c) => c.type === 'body').flatMap((c) => c.parameters.map((p) => p.text)))],
+    ).catch(() => {});
+    return;
+  }
+
   // Log intent before attempting send, with the body's values so the admin
   // can show the wording. Button values are left out: they are sign-in and
   // claim links, which anyone holding them could use.
@@ -358,15 +376,31 @@ export function sendOrderShipped(params: {
   );
 }
 
+export type CancelledPayment = 'refunded' | 'hold_released' | 'paid_no_refund' | 'not_paid';
+
+/**
+ * {{3}} of kb_order_cancelled: what happens to the money. Never empty:
+ * WhatsApp refuses a message with an empty value (131008).
+ */
+export function cancelNote(payment: CancelledPayment, refundAmount?: number): string {
+  if (refundAmount && refundAmount > 0) return ` A refund of ₹${refundAmount.toLocaleString('en-IN')} is on its way.`;
+  switch (payment) {
+    case 'hold_released':  return ' The amount held on your card has been released; nothing was charged.';
+    case 'paid_no_refund': return ' We will be in touch about your payment.';
+    case 'refunded':       return ' Your refund is on its way.';
+    default:               return ' No payment was taken.';
+  }
+}
+
 export function sendOrderCancelled(params: {
   phone:         string;
   name:          string;
   orderNumber:   string;
   refundAmount?: number;
+  /** What happened to the money; with refundAmount set, a refund. */
+  payment?:      CancelledPayment;
 }): void {
-  const refundNote = params.refundAmount && params.refundAmount > 0
-    ? ` A refund of ₹${params.refundAmount.toLocaleString('en-IN')} is on its way.`
-    : '';
+  const refundNote = cancelNote(params.payment ?? (params.refundAmount ? 'refunded' : 'not_paid'), params.refundAmount);
   send(
     params.phone,
     'kb_order_cancelled',
@@ -501,9 +535,10 @@ export function sendExchangeRejected(params: {
   exchangeNumber: string;
   adminNotes?:    string;
 }): void {
+  // Never empty: WhatsApp refuses a message with an empty value (131008).
   const reasonNote = params.adminNotes?.trim()
-    ? ` Reason: ${params.adminNotes.trim()}.`
-    : '';
+    ? ` Reason: ${params.adminNotes.trim().replace(/\s*\n+\s*/g, ' ').replace(/[.\s]+$/, '')}.`
+    : ' It does not meet our exchange policy.';
   send(
     params.phone,
     'kb_exchange_rejected',

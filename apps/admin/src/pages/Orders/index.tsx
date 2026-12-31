@@ -82,7 +82,7 @@ interface RefundRow {
   created_at: string;
 }
 
-interface Meta { total: number; page: number; limit: number; pages: number }
+interface Meta { total: number; page: number; limit: number; pages: number; hidden_unpaid?: number }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -95,6 +95,35 @@ const PAYMENT_COLORS: Record<string, string> = {
   refunded:             'bg-gray-50 text-gray-600',
   voided:               'bg-gray-50 text-gray-500',
 };
+
+/** Ended with nothing charged: kept in step with UNPAID in GET /api/admin/orders. */
+function endedUnpaid(o: { payment_status: string; fulfillment_status: string }) {
+  return o.fulfillment_status === 'cancelled' && ['pending', 'failed', 'voided'].includes(o.payment_status);
+}
+
+/** The payment state in plain words. */
+function paymentInfo(o: { payment_status: string; fulfillment_status: string }): { label: string; cls: string; hint: string } {
+  const cancelled = o.fulfillment_status === 'cancelled';
+  switch (o.payment_status) {
+    case 'paid':                 return { label: 'Paid', cls: PAYMENT_COLORS.paid, hint: 'The money has been taken.' };
+    case 'authorized':           return { label: 'Card held: capture', cls: PAYMENT_COLORS.authorized, hint: 'The money is held on the card. Capture it to take it, or Void to release it.' };
+    case 'pending':              return cancelled
+      ? { label: 'Not paid', cls: 'bg-gray-100 text-gray-500', hint: 'The customer never paid. Nothing was charged.' }
+      : { label: 'Awaiting payment', cls: PAYMENT_COLORS.pending, hint: 'Checkout started, not paid yet. Left unpaid for 2 hours, it is cancelled on its own.' };
+    case 'pending_confirmation': return { label: 'Awaiting confirmation', cls: PAYMENT_COLORS.pending_confirmation, hint: 'Paid outside the site; mark it paid once the money arrives.' };
+    case 'failed':               return cancelled
+      ? { label: 'Not paid', cls: 'bg-gray-100 text-gray-500', hint: 'The payment failed or the checkout was abandoned. Nothing was charged.' }
+      : { label: 'Payment failed', cls: PAYMENT_COLORS.failed, hint: 'The payment failed.' };
+    case 'voided':               return { label: 'Hold released', cls: 'bg-gray-100 text-gray-500', hint: 'The card hold was released. Nothing was charged.' };
+    case 'refunded':             return { label: 'Refunded', cls: PAYMENT_COLORS.refunded, hint: 'Paid, then refunded.' };
+    default:                     return { label: o.payment_status.replace(/_/g, ' '), cls: PAYMENT_COLORS[o.payment_status] ?? 'bg-gray-50 text-gray-600', hint: '' };
+  }
+}
+
+function PaymentBadge({ order }: { order: { payment_status: string; fulfillment_status: string } }) {
+  const p = paymentInfo(order);
+  return <span title={p.hint} className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap ${p.cls}`}>{p.label}</span>;
+}
 
 const METHOD_LABELS: Record<string, { label: string; cls: string }> = {
   razorpay: { label: 'Razorpay',  cls: 'bg-blue-50 text-blue-700' },
@@ -420,7 +449,7 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
               </h2>
               {order && (
                 <>
-                  <Badge label={order.payment_status} colorClass={PAYMENT_COLORS[order.payment_status] ?? 'bg-gray-50 text-gray-600'} />
+                  <PaymentBadge order={order} />
                   <Badge label={order.fulfillment_status} colorClass={FULFIL_COLORS[order.fulfillment_status] ?? 'bg-gray-50 text-gray-600'} />
                 </>
               )}
@@ -658,8 +687,8 @@ function OrderDetail({ orderId, onClose }: { orderId: string; onClose: () => voi
                   <label className="block text-xs text-kb-muted mb-1">Payment</label>
                   {razorpayManaged ? (
                     <>
-                      <p className="w-full border border-gray-100 bg-gray-50 rounded-md px-3 py-2 text-sm text-kb-charcoal capitalize">
-                        {order.payment_status.replace(/_/g, ' ')}
+                      <p className="w-full border border-gray-100 bg-gray-50 rounded-md px-3 py-2 text-sm text-kb-charcoal">
+                        {paymentInfo(order).label}
                       </p>
                       <p className="text-[11px] text-kb-muted mt-1 leading-snug">
                         Set by Razorpay. Use Capture, Void or Refund above.
@@ -1143,7 +1172,14 @@ export default function OrdersPage() {
     () => new URLSearchParams(window.location.search).get('open'));
   const [page, setPage]                       = useState(1);
   const [paymentFilter, setPaymentFilter]     = useState('');
+  const [hideUnpaid, setHideUnpaid]           = useState(() => localStorage.getItem('kb_orders_show_unpaid') !== '1');
+  const toggleUnpaid = (hide: boolean) => {
+    setHideUnpaid(hide); setPage(1);
+    if (hide) localStorage.removeItem('kb_orders_show_unpaid'); else localStorage.setItem('kb_orders_show_unpaid', '1');
+  };
   const [fulfillFilter, setFulfillFilter]     = useState('');
+  // Asking for a payment state shows it, unpaid or not.
+  const hidingUnpaid = hideUnpaid && !paymentFilter && !fulfillFilter;
   const [search, setSearch]                   = useState('');
   const [selectedIds, setSelectedIds]         = useState<string[]>([]);
   const debouncedSearch                       = useDebounce(search, 400);
@@ -1151,11 +1187,11 @@ export default function OrdersPage() {
   useEffect(() => { setPage(1); }, [debouncedSearch]);
   // Selection is per-page: ids not visible can't be reviewed before printing,
   // so changing page or filter clears it rather than silently accumulating.
-  useEffect(() => { setSelectedIds([]); }, [page, paymentFilter, fulfillFilter, debouncedSearch]);
+  useEffect(() => { setSelectedIds([]); }, [page, paymentFilter, fulfillFilter, debouncedSearch, hidingUnpaid]);
 
   const hasFilters = debouncedSearch || paymentFilter || fulfillFilter;
 
-  const queryKey = ['admin-orders', page, paymentFilter, fulfillFilter, debouncedSearch];
+  const queryKey = ['admin-orders', page, paymentFilter, fulfillFilter, debouncedSearch, hidingUnpaid];
 
   const { data, isLoading, isFetching } = useQuery<{ data: OrderRow[]; meta: Meta }>({
     queryKey,
@@ -1164,6 +1200,7 @@ export default function OrdersPage() {
       if (paymentFilter)    params.set('payment_status', paymentFilter);
       if (fulfillFilter)    params.set('fulfillment_status', fulfillFilter);
       if (debouncedSearch)  params.set('q', debouncedSearch);
+      if (hidingUnpaid)     params.set('hide_unpaid', '1');
       return api.get(`/admin/orders?${params}`).then((r) => r.data);
     },
   });
@@ -1210,13 +1247,13 @@ export default function OrdersPage() {
           className="select-inline border border-gray-200 rounded-md text-sm px-2.5 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-kb-teal"
         >
           <option value="">All Payment</option>
-          <option value="pending">Pending (awaiting payment)</option>
-          <option value="pending_confirmation">Pending confirmation (manual)</option>
-          <option value="authorized">Authorized</option>
           <option value="paid">Paid</option>
-          <option value="failed">Failed</option>
+          <option value="authorized">Card held: capture</option>
+          <option value="pending">Awaiting payment / not paid</option>
+          <option value="pending_confirmation">Awaiting confirmation (manual)</option>
+          <option value="failed">Payment failed / not paid</option>
+          <option value="voided">Hold released</option>
           <option value="refunded">Refunded</option>
-          <option value="voided">Voided</option>
         </select>
         <select
           value={fulfillFilter}
@@ -1229,6 +1266,11 @@ export default function OrdersPage() {
           <option value="fulfilled">Fulfilled</option>
           <option value="cancelled">Cancelled</option>
         </select>
+        <label className={`flex items-center gap-2 text-sm text-kb-charcoal cursor-pointer select-none ${paymentFilter || fulfillFilter ? 'opacity-40' : ''}`}
+          title={paymentFilter || fulfillFilter ? 'Off while a Payment or Fulfillment filter is picked.' : 'Abandoned checkouts, cancelled unpaid orders and released card holds: nothing was charged.'}>
+          <input type="checkbox" checked={hideUnpaid} onChange={(e) => toggleUnpaid(e.target.checked)} className="accent-kb-teal" />
+          Hide orders never paid
+        </label>
         {isFetching && !isLoading && (
           <div className="w-3.5 h-3.5 border-2 border-kb-teal border-t-transparent rounded-full animate-spin" />
         )}
@@ -1294,7 +1336,8 @@ export default function OrdersPage() {
               {orders.map((order) => (
                 <tr
                   key={order.id}
-                  className="hover:bg-gray-50 cursor-pointer transition-colors"
+                  className={`hover:bg-gray-50 cursor-pointer transition-colors ${endedUnpaid(order) ? 'opacity-55' : ''}`}
+                  title={endedUnpaid(order) ? 'Ended without a sale: nothing was charged.' : undefined}
                   onClick={() => setSelectedOrderId(order.id)}
                 >
                   <td className="px-4 py-3 align-top" onClick={(e) => e.stopPropagation()}>
@@ -1322,7 +1365,7 @@ export default function OrdersPage() {
                       <span className="truncate">{order.customer_name}</span>
                       {order.whatsapp_status === 'failed' && (
                         <span
-                          title="WhatsApp message bounced — phone may be wrong. Call the customer."
+                          title="The last WhatsApp message to this customer failed. Open the order to see why."
                           className="inline-flex items-center rounded-full bg-red-50 text-red-700 px-1.5 py-0.5 text-[10px] font-medium"
                         >
                           WA ✕
@@ -1335,8 +1378,8 @@ export default function OrdersPage() {
                     {new Date(order.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
                   </td>
                   <td className="px-4 py-3">
-                    <div className="flex flex-col gap-1">
-                      <Badge label={order.payment_status} colorClass={PAYMENT_COLORS[order.payment_status] ?? 'bg-gray-50 text-gray-600'} />
+                    <div className="flex flex-col items-start gap-1">
+                      <PaymentBadge order={order} />
                       <PaymentMethodBadge method={order.payment_method} />
                     </div>
                   </td>
@@ -1350,6 +1393,13 @@ export default function OrdersPage() {
           </table>
         )}
       </div>
+
+      {hidingUnpaid && (meta?.hidden_unpaid ?? 0) > 0 && (
+        <p className="mt-3 text-xs text-kb-muted">
+          {meta!.hidden_unpaid} order{meta!.hidden_unpaid === 1 ? '' : 's'} never paid {meta!.hidden_unpaid === 1 ? 'is' : 'are'} hidden (nothing was charged).{' '}
+          <button onClick={() => toggleUnpaid(false)} className="text-kb-teal hover:underline">Show them</button>
+        </p>
+      )}
 
       {/* Pagination */}
       {meta && meta.pages > 1 && (

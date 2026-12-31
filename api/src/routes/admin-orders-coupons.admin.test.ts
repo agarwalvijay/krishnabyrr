@@ -137,6 +137,30 @@ describe('GET /api/admin/orders', () => {
     expect(res.body.data.length).toBeGreaterThanOrEqual(1);
     expect(res.body.data[0].order_number).toBe('KB-TEST-001');
   });
+
+  it('hide_unpaid leaves out orders that ended with nothing charged, and counts them', async () => {
+    const made = ['pending', 'failed', 'voided'];
+    for (const [n, ps] of made.entries()) {
+      await testPool.query(
+        `INSERT INTO orders (customer_id, order_number, line_items, subtotal, discount_amount, shipping_amount,
+           gst_amount, total, payment_status, fulfillment_status, shipping_address, policy_snapshot)
+         VALUES ($1, $2, '[]', 100, 0, 0, 0, 100, $3, 'cancelled', '{"name": "Test User"}', '{}')`,
+        [customerId, `KB-TEST-UNPAID-${n}`, ps],
+      );
+    }
+    try {
+      const all = await request(app).get('/api/admin/orders?q=KB-TEST&limit=100').set('Authorization', `Bearer ${adminToken}`);
+      const shown = await request(app).get('/api/admin/orders?q=KB-TEST&limit=100&hide_unpaid=1').set('Authorization', `Bearer ${adminToken}`);
+      const nums = (r: request.Response) => r.body.data.map((o: { order_number: string }) => o.order_number);
+      expect(nums(all)).toEqual(expect.arrayContaining(['KB-TEST-UNPAID-0', 'KB-TEST-UNPAID-1', 'KB-TEST-UNPAID-2']));
+      expect(nums(shown).filter((n: string) => n.startsWith('KB-TEST-UNPAID'))).toEqual([]);
+      expect(nums(shown)).toContain('KB-TEST-001');
+      expect(shown.body.meta.hidden_unpaid).toBe(3);
+      expect(shown.body.meta.total).toBe(all.body.meta.total - 3);
+    } finally {
+      await testPool.query(`DELETE FROM orders WHERE order_number LIKE 'KB-TEST-UNPAID-%'`);
+    }
+  });
 });
 
 // ── GET /api/admin/orders/:id ─────────────────────────────────────────────────

@@ -452,6 +452,9 @@ router.get('/labels', requireAuth, async (req, res, next) => {
 // ?payment_status=paid|pending_confirmation|failed
 // ?fulfillment_status=unfulfilled|fulfilled|partially_fulfilled
 // ?q=<order_number|email search>
+// ?hide_unpaid=1 leaves out orders that ended with nothing charged (an
+//   abandoned checkout, a cancelled unpaid order, a released card hold);
+//   meta.hidden_unpaid says how many were left out.
 // ?page=1&limit=25
 router.get('/', requireAuth, async (req, res, next) => {
   try {
@@ -459,6 +462,7 @@ router.get('/', requireAuth, async (req, res, next) => {
       payment_status,
       fulfillment_status,
       q,
+      hide_unpaid,
       page = '1',
       limit = '25',
     } = req.query as Record<string, string>;
@@ -507,6 +511,18 @@ router.get('/', requireAuth, async (req, res, next) => {
       conditions.push(`(${clauses.join(' OR ')})`);
     }
 
+    // Ended with nothing charged. Kept in step with endedUnpaid() in the admin's Orders page.
+    const UNPAID = `(o.fulfillment_status = 'cancelled' AND o.payment_status IN ('pending', 'failed', 'voided'))`;
+    let hiddenUnpaid = 0;
+    if (hide_unpaid === '1' || hide_unpaid === 'true') {
+      const base = conditions.length ? `WHERE ${conditions.join(' AND ')} AND ${UNPAID}` : `WHERE ${UNPAID}`;
+      const { rows: [h] } = await pool.query<{ n: number }>(
+        `SELECT COUNT(*)::int AS n FROM orders o LEFT JOIN customers c ON c.id = o.customer_id ${base}`, params,
+      );
+      hiddenUnpaid = h.n;
+      conditions.push(`NOT ${UNPAID}`);
+    }
+
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
     const countSql = `
@@ -553,6 +569,7 @@ router.get('/', requireAuth, async (req, res, next) => {
         page: pageNum,
         limit: limitNum,
         pages: Math.ceil(total / limitNum),
+        hidden_unpaid: hiddenUnpaid,
       },
     });
   } catch (err) { next(err); }
@@ -935,6 +952,10 @@ router.post('/:id/cancel', requireAuth, async (req, res, next) => {
           name:          cancelName,
           orderNumber:   order.order_number,
           refundAmount:  refundedAmount > 0 ? refundedAmount : undefined,
+          payment:       order.payment_status === 'authorized' ? 'hold_released'
+                       : refundedAmount > 0 ? 'refunded'
+                       : order.payment_status === 'paid' ? 'paid_no_refund'
+                       : 'not_paid',
         });
         if (refundedAmount > 0) {
           sendRefundInitiated({
@@ -1116,6 +1137,16 @@ router.post('/:id/void', requireAuth, async (req, res, next) => {
 
       await client.query('COMMIT');
       res.json({ data: updated });
+
+      // Tell the customer, as Cancel does: the hold is released, nothing was charged.
+      const { rows: [cust] } = order.customer_id
+        ? await pool.query<{ phone: string | null; name: string | null }>('SELECT phone, name FROM customers WHERE id = $1', [order.customer_id])
+        : { rows: [undefined] };
+      const addr = order.shipping_address as { phone?: string; name?: string } | null;
+      const phone = cust?.phone ?? addr?.phone;
+      if (phone) {
+        sendOrderCancelled({ phone, name: cust?.name ?? addr?.name ?? '', orderNumber: order.order_number, payment: 'hold_released' });
+      }
     } catch (err) {
       await client.query('ROLLBACK');
       throw err;
