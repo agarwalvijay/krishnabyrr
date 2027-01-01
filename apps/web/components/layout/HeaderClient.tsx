@@ -673,6 +673,19 @@ export default function HeaderClient({ collections, tagGroups, categories, navBa
             </span>
           </Link>
 
+          {/* Wordmark beside the medallion. Hidden at tablet width, where the
+              nav needs the room. */}
+          <Link href="/" aria-hidden tabIndex={-1} className="flex-shrink-0 md:hidden lg:block">
+            <Image
+              src="/brand/wordmark.png"
+              alt=""
+              width={900}
+              height={241}
+              priority
+              className="h-7 sm:h-9 w-auto"
+            />
+          </Link>
+
           {/* Desktop nav */}
           <nav
             className="hidden md:flex items-center gap-6 flex-1"

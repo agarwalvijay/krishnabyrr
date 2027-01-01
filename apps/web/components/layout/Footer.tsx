@@ -54,7 +54,7 @@ export default function Footer() {
 
             {/* Brand */}
             <div className="flex flex-col items-center sm:items-start gap-2">
-              <Logo className="h-12 w-auto" textColor="rgba(255,255,255,0.9)" />
+              <Logo className="h-12 w-auto" tone="light" />
               <p className="text-white/50 text-xs mt-1">Handcrafted with ♥ in India</p>
             </div>
 
