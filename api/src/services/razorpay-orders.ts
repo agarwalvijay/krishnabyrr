@@ -57,7 +57,7 @@ export async function markRazorpayAuthorized(
 ): Promise<{ order_number: string } | null> {
   const { rows: [updated] } = await pool.query<{
     id: string; order_number: string; total: string; customer_id: string | null;
-    line_items: Array<{ name: string; quantity: number }>;
+    line_items: Array<{ name: string; sku?: string; quantity: number }>;
     shipping_address: { name: string; phone: string; pincode: string };
     guest_email: string | null;
   }>(
@@ -78,7 +78,7 @@ export async function markRazorpayAuthorized(
     orderNumber:     updated.order_number,
     total:           parseFloat(updated.total),
     itemCount:       updated.line_items.reduce((s, i) => s + i.quantity, 0),
-    itemNames:       updated.line_items.map(i => i.name),
+    items:           updated.line_items,
     customerName:    updated.shipping_address.name,
     customerContact: updated.guest_email ?? updated.shipping_address.phone,
     pincode:         updated.shipping_address.pincode,

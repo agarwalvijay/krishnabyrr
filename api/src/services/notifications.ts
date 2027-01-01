@@ -4,7 +4,7 @@ interface OrderNotificationParams {
   orderNumber:     string;
   total:           number;
   itemCount:       number;
-  itemNames:       string[];
+  items:           Array<{ name: string; sku?: string | null; quantity: number }>;
   customerName:    string;
   customerContact: string; // email or phone
   pincode:         string;
@@ -17,9 +17,12 @@ export function notifyNewOrder(params: OrderNotificationParams): void {
     params.paymentMethod === 'phonepe'  ? 'Paid (PhonePe)'  :
     'Pending payment';
 
+  // "Ivory Bel Buti (KB-MS-014), Kota Doria (KB-KD-002) ×2 +1 more"
+  const describe = (i: OrderNotificationParams['items'][number]) =>
+    i.name + (i.sku ? ` (${i.sku})` : '') + (i.quantity > 1 ? ` ×${i.quantity}` : '');
   const itemSummary =
-    params.itemNames.slice(0, 3).join(', ') +
-    (params.itemNames.length > 3 ? ` +${params.itemNames.length - 3} more` : '');
+    params.items.slice(0, 3).map(describe).join(', ') +
+    (params.items.length > 3 ? ` +${params.items.length - 3} more` : '');
 
   sendOwnerNewOrder({
     orderNumber:     params.orderNumber,

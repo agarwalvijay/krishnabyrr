@@ -535,7 +535,7 @@ router.post('/', optionalCustomerAuth, async (req: Request, res: Response, next:
           orderNumber,
           total,
           itemCount:       lineItems.reduce((s, i) => s + i.quantity, 0),
-          itemNames:       lineItems.map(i => i.name),
+          items:           lineItems,
           customerName:    normalizedAddress.name,
           customerContact: normalizedAddress.phone,
           pincode:         normalizedAddress.pincode,

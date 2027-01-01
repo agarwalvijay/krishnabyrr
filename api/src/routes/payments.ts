@@ -69,7 +69,7 @@ router.post('/phonepe/callback', async (req, res) => {
         id:               string;
         order_number:     string;
         total:            string;
-        line_items:       Array<{ name: string; quantity: number }>;
+        line_items:       Array<{ name: string; sku?: string; quantity: number }>;
         shipping_address: { name: string; phone: string; pincode: string };
         guest_email:      string | null;
       }>(
@@ -88,7 +88,7 @@ router.post('/phonepe/callback', async (req, res) => {
           orderNumber:     updated.order_number,
           total:           parseFloat(updated.total),
           itemCount:       updated.line_items.reduce((s, i) => s + i.quantity, 0),
-          itemNames:       updated.line_items.map(i => i.name),
+          items:           updated.line_items,
           customerName:    updated.shipping_address.name,
           customerContact: updated.guest_email ?? updated.shipping_address.phone,
           pincode:         updated.shipping_address.pincode,
