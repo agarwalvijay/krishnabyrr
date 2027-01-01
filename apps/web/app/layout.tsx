@@ -50,9 +50,9 @@ export const metadata: Metadata = {
     type: 'website',
   },
   icons: {
-    icon: '/logo-krishnas-bliss.png',
-    shortcut: '/logo-krishnas-bliss.png',
-    apple: '/logo-krishnas-bliss.png',
+    icon: '/brand/icon.png',
+    shortcut: '/brand/icon.png',
+    apple: '/brand/apple-icon.png',
   },
 };
 

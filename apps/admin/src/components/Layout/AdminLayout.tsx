@@ -189,7 +189,7 @@ export default function AdminLayout({ title, action, children }: AdminLayoutProp
               style={{ outline: '1.5px solid #BF9B30' }}
             >
               <img
-                src="/logo-krishnas-bliss.png"
+                src="/brand-logo.png"
                 alt="Krishna's Bliss"
                 className="w-full h-full object-contain"
               />

@@ -10,7 +10,7 @@ import { imageUrl, type ProductDetail, type CategoryItem } from '@/lib/api';
 
 const SITE   = 'https://krishnasbliss.com';
 const BRAND  = "Krishna's Bliss";
-const LOGO   = `${SITE}/logo-krishnas-bliss.png`;
+const LOGO   = `${SITE}/brand/logo.png`;
 
 function script(data: object) {
   // Server component, safe to embed since data is built from typed inputs.
