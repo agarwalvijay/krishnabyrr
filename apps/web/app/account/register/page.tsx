@@ -30,6 +30,7 @@ function RegisterPage() {
   const { register: registerCustomer, refreshCustomer } = useCustomerAuth();
 
   const prefillEmail  = searchParams.get('email')  ?? '';
+  const prefillPhone  = (searchParams.get('phone') ?? '').replace(/\D/g, '').slice(-10);
   const linkedOrder   = searchParams.get('order')  ?? '';
   const [apiError, setApiError]       = useState<string | null>(null);
   const [linkToast, setLinkToast]     = useState(false);
@@ -39,12 +40,13 @@ function RegisterPage() {
 
   const { register, handleSubmit, setValue, watch, formState: { errors, isSubmitting } } = useForm<FormValues>({
     resolver: zodResolver(schema),
-    defaultValues: { email: prefillEmail },
+    defaultValues: { email: prefillEmail, phone: prefillPhone },
   });
 
   useEffect(() => {
     if (prefillEmail) setValue('email', prefillEmail);
-  }, [prefillEmail, setValue]);
+    if (prefillPhone) setValue('phone', prefillPhone);
+  }, [prefillEmail, prefillPhone, setValue]);
 
   const onSubmit = async (values: FormValues) => {
     setApiError(null);

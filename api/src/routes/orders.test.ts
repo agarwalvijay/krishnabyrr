@@ -1,4 +1,5 @@
 import request from 'supertest';
+import { validateCoupon } from '../services/coupon-engine';
 import { Pool } from 'pg';
 import { serialize } from 'cookie';
 import { createTestPool } from '../db/client';
@@ -99,11 +100,11 @@ describe('POST /api/orders — validation', () => {
     expect(res.body.error.code).toBe('VALIDATION_ERROR');
   });
 
-  it('returns 400 if guestEmail is missing for guest checkout', async () => {
+  it('returns 400 for a guest email that is not an email', async () => {
     const res = await request(app)
       .post('/api/orders')
       .set('Cookie', SESSION_COOKIE)
-      .send({ shippingAddress: VALID_ADDRESS });
+      .send({ shippingAddress: VALID_ADDRESS, guestEmail: 'not-an-email' });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('VALIDATION_ERROR');
   });
@@ -402,5 +403,76 @@ describe('GET /api/orders/:orderNumber', () => {
       .get('/api/orders/KB-999999')
       .query({ email: guestEmail });
     expect(res.status).toBe(404);
+  });
+});
+
+// ── Mobile first: a guest needs no email ──────────────────────────────────────
+
+describe('POST /api/orders — guest with only a mobile number', () => {
+  const place = (extra: Record<string, unknown> = {}) =>
+    request(app).post('/api/orders').set('Cookie', SESSION_COOKIE).send({ shippingAddress: VALID_ADDRESS, ...extra });
+
+  it('places the order with no email, known by the mobile number, and gives the browser a pass', async () => {
+    const res = await place();
+    expect(res.status).toBe(201);
+    expect(typeof res.body.data.access_token).toBe('string');
+    expect(res.body.data.access_token.length).toBeGreaterThanOrEqual(32);
+    const { rows: [o] } = await db.query(
+      'SELECT guest_email, guest_phone, guest_token FROM orders WHERE order_number = $1', [res.body.data.order.order_number]);
+    expect(o).toMatchObject({ guest_email: null, guest_phone: '9876543210', guest_token: res.body.data.access_token });
+  });
+
+  it('the pass opens the order, a wrong one does not, and the pass is never shown back', async () => {
+    const res = await place();
+    const n = res.body.data.order.order_number;
+    const ok = await request(app).get(`/api/orders/${n}`).query({ token: res.body.data.access_token });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data).not.toHaveProperty('guest_token');
+    expect((await request(app).get(`/api/orders/${n}`).query({ token: 'x'.repeat(32) })).status).toBe(403);
+    expect((await request(app).get(`/api/orders/${n}`)).status).toBe(403);
+    const pay = await request(app).post(`/api/orders/${n}/pay`).send({ token: res.body.data.access_token });
+    expect(pay.status).not.toBe(403);
+    expect((await request(app).get(`/api/orders/${n}/invoice`).query({ token: res.body.data.access_token })).status)
+      .toBe(403); // not shipped yet: INVOICE_NOT_READY, not access denied
+  });
+
+  it('an email given is kept, in lower case, and still opens older links', async () => {
+    const res = await place({ guestEmail: '  Mixed@Test.com ' });
+    const n = res.body.data.order.order_number;
+    const { rows: [o] } = await db.query('SELECT guest_email FROM orders WHERE order_number = $1', [n]);
+    expect(o.guest_email).toBe('mixed@test.com');
+    expect((await request(app).get(`/api/orders/${n}`).query({ email: 'mixed@test.com' })).status).toBe(200);
+  });
+});
+
+describe('coupons know a guest by mobile number', () => {
+  const check = async (code: string, guestEmail: string | null, phone: string | null) =>
+    validateCoupon({ code, customerId: null, guestEmail, phone, cartSubtotal: 5000, cartItems: [], db, redis: (await getRedisClient()) as any });
+
+  it('once per customer: another email, or none, from the same number is the same customer', async () => {
+    await db.query(`INSERT INTO coupons (code, type, value, is_active, min_order_value, max_uses_per_customer)
+                    VALUES ('ORDERTESTONCE', 'flat', 100, true, 0, 1)`);
+    const res = await request(app).post('/api/orders').set('Cookie', SESSION_COOKIE)
+      .send({ shippingAddress: VALID_ADDRESS, guestEmail: 'first@test.com', couponCode: 'ORDERTESTONCE' });
+    expect(res.status).toBe(201);
+    const again = await check('ORDERTESTONCE', 'second@test.com', '9876543210');
+    expect(again).toMatchObject({ valid: false, rule: 'MAX_PER_CUSTOMER_REACHED' });
+    expect(await check('ORDERTESTONCE', null, '+91 98765 43210')).toMatchObject({ valid: false });
+    expect(await check('ORDERTESTONCE', null, '9123456789')).toMatchObject({ valid: true });
+  });
+
+  it('first order only: a paid order from the number counts, an unpaid one does not', async () => {
+    await db.query(`INSERT INTO coupons (code, type, value, is_active, min_order_value, customer_eligibility)
+                    VALUES ('ORDERTESTFIRST', 'flat', 100, true, 0, 'FIRST_ORDER')`);
+    await db.query(`UPDATE orders SET payment_status = 'failed' WHERE shipping_address->>'phone' = '9876543210'`);
+    const res = await request(app).post('/api/orders').set('Cookie', SESSION_COOKIE).send({ shippingAddress: VALID_ADDRESS });
+    expect(res.status).toBe(201);
+    // As a Razorpay order the customer closed without paying
+    await db.query(`UPDATE orders SET payment_status = 'pending' WHERE order_number = $1`, [res.body.data.order.order_number]);
+    expect(await check('ORDERTESTFIRST', null, '9876543210')).toMatchObject({ valid: true });
+    await db.query(`UPDATE orders SET payment_status = 'paid' WHERE order_number = $1`, [res.body.data.order.order_number]);
+    expect(await check('ORDERTESTFIRST', 'brand-new@test.com', '9876543210'))
+      .toMatchObject({ valid: false, rule: 'FIRST_ORDER_ONLY_VIOLATED' });
+    expect(await check('ORDERTESTFIRST', null, '9123456789')).toMatchObject({ valid: true });
   });
 });

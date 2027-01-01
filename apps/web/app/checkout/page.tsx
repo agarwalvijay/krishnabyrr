@@ -27,14 +27,11 @@ const INDIAN_STATES = [
   'Uttar Pradesh','Uttarakhand','West Bengal',
 ] as const;
 
-// Email is rendered only for guests, so it must NOT be required when the user
-// is logged in — otherwise zod fails on the missing field, the toast fires,
-// and the scroll-to-error has nothing to scroll to (silent confusion).
-function buildSchema(isLoggedIn: boolean) {
+// The mobile number is who a customer is; email is optional for everyone,
+// asked of guests only, and checked only when given.
+function buildSchema(_isLoggedIn: boolean) {
   return z.object({
-    email: isLoggedIn
-      ? z.union([z.string().email('Enter a valid email address'), z.literal('')]).optional()
-      : z.string().email('Enter a valid email address'),
+    email: z.union([z.string().trim().email('Enter a valid email address'), z.literal('')]).optional(),
     phone:                 z.string().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit mobile number'),
     name:                  z.string().min(1, 'Full name is required').max(100),
     line1:                 z.string().min(1, 'Address is required'),
@@ -212,14 +209,14 @@ export default function CheckoutPage() {
       };
 
       if (!isLoggedIn) {
-        // Schema requires email here, so values.email is guaranteed non-empty
-        body.guestEmail = values.email!;
+        if (values.email?.trim()) body.guestEmail = values.email.trim();
         body.guestPhone = values.phone;
       }
 
       const res = await apiClient.post<{
         data: {
           order: { order_number: string; total: number };
+          access_token?: string;
           payment: {
             method: string;
             // Razorpay fields
@@ -238,9 +235,10 @@ export default function CheckoutPage() {
         };
       }>('/orders', body);
 
-      const { order, payment } = res.data.data;
+      const { order, payment, access_token } = res.data.data;
       const orderNumber = order.order_number;
-      const emailSuffix = isLoggedIn ? '' : `?email=${encodeURIComponent(values.email!)}`;
+      // A guest opens the order page with its private pass.
+      const emailSuffix = access_token ? `?t=${encodeURIComponent(access_token)}` : '';
 
       // Cart was cleared server-side after the order was created — refresh the
       // CartContext so the header icon and any cart drawer reflect the empty
@@ -260,7 +258,7 @@ export default function CheckoutPage() {
             name:              payment.name,
             description:       payment.description,
           },
-          prefill: { name: values.name, email: values.email, contact: values.phone },
+          prefill: { name: values.name, email: values.email?.trim() || undefined, contact: values.phone },
         }).catch(() => 'dismissed' as const); // script failed to load: the order page can retry
         if (outcome === 'unverified') {
           showToast('Payment received — we are confirming it and will WhatsApp you shortly.');
@@ -352,23 +350,9 @@ export default function CheckoutPage() {
                   Contact
                 </h2>
                 <p className="text-xs mb-4" style={{ color: 'var(--kb-muted)' }}>
-                  We&apos;ll WhatsApp you payment details after your order is confirmed.
+                  Your mobile number is how we know you: order updates come on WhatsApp, and you can sign in with it later.
                 </p>
                 <div className="space-y-4">
-                  <div>
-                    <label className="block text-sm font-medium mb-1" style={{ color: 'var(--kb-charcoal)' }}>
-                      Email <span style={{ color: 'var(--kb-error)' }}>*</span>
-                    </label>
-                    <input
-                      {...register('email')}
-                      type="email"
-                      autoComplete="email"
-                      placeholder="you@example.com"
-                      className="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:border-transparent"
-                      style={{ '--tw-ring-color': 'var(--kb-teal)' } as React.CSSProperties}
-                    />
-                    <FieldError msg={errors.email?.message} />
-                  </div>
                   <div>
                     <label className="block text-sm font-medium mb-1" style={{ color: 'var(--kb-charcoal)' }}>
                       Mobile Number <span style={{ color: 'var(--kb-error)' }}>*</span>
@@ -380,6 +364,23 @@ export default function CheckoutPage() {
                       hasError={!!errors.phone}
                     />
                     <FieldError msg={errors.phone?.message} />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium mb-1" style={{ color: 'var(--kb-charcoal)' }}>
+                      Email <span className="font-normal" style={{ color: 'var(--kb-muted)' }}>(optional)</span>
+                    </label>
+                    <input
+                      {...register('email')}
+                      type="email"
+                      autoComplete="email"
+                      placeholder="you@example.com"
+                      className="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:border-transparent"
+                      style={{ '--tw-ring-color': 'var(--kb-teal)' } as React.CSSProperties}
+                    />
+                    <FieldError msg={errors.email?.message} />
+                    <p className="mt-1 text-xs" style={{ color: 'var(--kb-muted)' }}>
+                      For your receipt and the occasional offer. Order updates come on WhatsApp.
+                    </p>
                   </div>
                 </div>
                 <p className="mt-4 text-xs" style={{ color: 'var(--kb-muted)' }}>
@@ -772,7 +773,7 @@ export default function CheckoutPage() {
                           setCouponLoading(true);
                           setCouponError('');
                           try {
-                            await applyCoupon(code, watch('email') || undefined);
+                            await applyCoupon(code, watch('email') || undefined, watch('phone') || undefined);
                             setCouponInput('');
                             await fetchCart();
                           } catch (err: any) {

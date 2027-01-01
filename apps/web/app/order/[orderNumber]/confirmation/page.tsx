@@ -68,7 +68,12 @@ export default function ConfirmationPage() {
   const router       = useRouter();
   const isLoggedIn   = useIsLoggedIn();
 
+  // A guest opens the order with its private pass (t), or with the order's
+  // email in links made before the pass.
+  const guestToken   = searchParams.get('t') ?? undefined;
   const guestEmail   = searchParams.get('email') ?? undefined;
+  const guestAccess: Record<string, string> = guestToken ? { token: guestToken } : guestEmail ? { email: guestEmail } : {};
+  const guestQuery   = new URLSearchParams(guestAccess).toString();
   const orderNumber  = params.orderNumber.toUpperCase();
 
   const [order, setOrder]           = useState<Order | null>(null);
@@ -86,7 +91,7 @@ export default function ConfirmationPage() {
       try {
         const [orderRes, settingsRes] = await Promise.all([
           apiClient.get<{ data: Order }>(
-            `/orders/${orderNumber}${guestEmail ? `?email=${encodeURIComponent(guestEmail)}` : ''}`,
+            `/orders/${orderNumber}${guestQuery ? `?${guestQuery}` : ''}`,
           ),
           isRetry
             ? Promise.resolve(null)
@@ -118,7 +123,7 @@ export default function ConfirmationPage() {
 
     load(reloadKey > 0);
     return () => { if (pollTimer) clearTimeout(pollTimer); };
-  }, [orderNumber, guestEmail, router, reloadKey]);
+  }, [orderNumber, guestQuery, router, reloadKey]);
 
   // Re-opens Razorpay for an order whose checkout modal was closed unpaid.
   async function completePayment() {
@@ -128,7 +133,7 @@ export default function ConfirmationPage() {
     try {
       const res = await apiClient.post<{ data: { payment: RazorpayPayment } }>(
         `/orders/${orderNumber}/pay`,
-        guestEmail ? { email: guestEmail } : {},
+        guestAccess,
       );
       const outcome = await payWithRazorpay({
         orderNumber,
@@ -386,7 +391,11 @@ export default function ConfirmationPage() {
             </p>
             <div className="flex flex-col sm:flex-row gap-3">
               <Link
-                href={`/account/register?email=${encodeURIComponent(guestEmail ?? '')}&order=${orderNumber}`}
+                href={`/account/register?${new URLSearchParams({
+                  phone: order.shipping_address.phone ?? '',
+                  ...(order.guest_email ? { email: order.guest_email } : {}),
+                  order: orderNumber,
+                })}`}
                 className="flex-1 text-center py-2.5 px-4 rounded-xl text-white text-sm font-medium"
                 style={{ background: 'var(--kb-teal)' }}
               >

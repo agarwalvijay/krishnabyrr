@@ -18,7 +18,10 @@ const whatsappSchema = z.object({
 });
 
 const passwordSchema = z.object({
-  email:    z.string().email('Enter a valid email address'),
+  // Mobile number first; an email works too.
+  email:    z.string().trim().refine(
+    (v) => /^(\+?91)?[6-9]\d{9}$/.test(v.replace(/[\s-]/g, '')) || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v),
+    'Enter your mobile number or email'),
   password: z.string().min(1, 'Password is required'),
 });
 
@@ -120,7 +123,7 @@ function LoginPage() {
             Krishna&apos;s Bliss
           </Link>
           <p className="mt-1 text-sm" style={{ color: 'var(--kb-muted)' }}>
-            {mode === 'whatsapp' ? 'Sign in with your mobile number' : 'Sign in with email & password'}
+            {mode === 'whatsapp' ? 'Sign in with your mobile number' : 'Sign in with your password'}
           </p>
         </div>
 
@@ -168,7 +171,7 @@ function LoginPage() {
                 onClick={() => { setWaError(''); setWaState('idle'); setMode('password'); }}
                 className="underline hover:no-underline"
               >
-                Sign in with email & password
+                Sign in with a password
               </button>
             </p>
           </form>
@@ -179,13 +182,14 @@ function LoginPage() {
           <form onSubmit={pwForm.handleSubmit(onPasswordSubmit)} className="space-y-4">
             <div>
               <label className="block text-sm font-medium mb-1" style={{ color: 'var(--kb-charcoal)' }}>
-                Email
+                Mobile number or email
               </label>
               <input
                 {...pwForm.register('email')}
-                type="email"
-                autoComplete="email"
-                placeholder="you@example.com"
+                type="text"
+                inputMode="email"
+                autoComplete="username"
+                placeholder="9876543210"
                 className="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:border-transparent"
               />
               {pwForm.formState.errors.email && (

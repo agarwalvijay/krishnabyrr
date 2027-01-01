@@ -7,6 +7,8 @@ export interface CouponValidationParams {
   code:         string;
   customerId:   string | null;
   guestEmail:   string | null;
+  /** The buyer's mobile number (10 digits), when known: who a guest is. */
+  phone?:       string | null;
   cartSubtotal: number;
   cartItems:    Array<{ productId: string; quantity: number }>;
   db:           Pool;
@@ -67,7 +69,10 @@ function calcDiscount(type: string, value: number, subtotal: number): number {
 export async function validateCoupon(
   params: CouponValidationParams,
 ): Promise<CouponValidationResult | CouponValidationError> {
-  const { code, customerId, guestEmail, cartSubtotal, db, redis } = params;
+  const { code, customerId, cartSubtotal, db, redis } = params;
+  const guestEmail = params.guestEmail?.trim().toLowerCase() || null;
+  const digits = (params.phone ?? '').replace(/\D/g, '').slice(-10);
+  const phone = digits.length === 10 ? digits : null;
 
   // ── Rule 1: NOT_FOUND ──────────────────────────────────────────────────────
   const preCheck = await db.query<CouponRow>(
@@ -147,17 +152,22 @@ export async function validateCoupon(
   }
 
   // ── Rule 6: MAX_PER_CUSTOMER_REACHED ──────────────────────────────────────
-  if (pre.max_uses_per_customer !== null && (customerId || guestEmail)) {
+  // A person is their account, their email or their mobile number: leaving
+  // the email out, or checking out as a guest, is no way round the limit.
+  if (pre.max_uses_per_customer !== null && (customerId || guestEmail || phone)) {
     const usageCheck = await db.query<{ cnt: string }>(
       `SELECT COUNT(*) AS cnt
-       FROM coupon_redemptions
-       WHERE coupon_id = $1
+       FROM coupon_redemptions cr
+       LEFT JOIN orders o ON o.id = cr.order_id
+       WHERE cr.coupon_id = $1
          AND (
-           ($2::uuid IS NOT NULL AND customer_id = $2::uuid)
+           ($2::uuid IS NOT NULL AND cr.customer_id = $2::uuid)
            OR
-           ($3::text IS NOT NULL AND guest_email = $3)
+           ($3::text IS NOT NULL AND lower(cr.guest_email) = $3)
+           OR
+           ($4::text IS NOT NULL AND (o.shipping_address->>'phone' = $4 OR o.guest_phone = $4))
          )`,
-      [pre.id, customerId, guestEmail],
+      [pre.id, customerId, guestEmail, phone],
     );
     const usedTimes = parseInt(usageCheck.rows[0].cnt, 10);
     if (usedTimes >= pre.max_uses_per_customer) {
@@ -194,31 +204,26 @@ export async function validateCoupon(
   }
 
   // ── Rule 9: FIRST_ORDER_ONLY — use customer_eligibility='FIRST_ORDER' ──────
-  if (pre.customer_eligibility === 'FIRST_ORDER') {
-    if (customerId) {
-      const prevOrders = await db.query<{ cnt: string }>(
-        `SELECT COUNT(*) AS cnt FROM orders WHERE customer_id = $1`,
-        [customerId],
-      );
-      if (parseInt(prevOrders.rows[0].cnt, 10) > 0) {
-        return {
-          valid:   false,
-          rule:    'FIRST_ORDER_ONLY_VIOLATED',
-          message: 'This coupon is valid for first-time customers only.',
-        };
-      }
-    } else if (guestEmail) {
-      const prevOrders = await db.query<{ cnt: string }>(
-        `SELECT COUNT(*) AS cnt FROM orders WHERE guest_email = $1`,
-        [guestEmail],
-      );
-      if (parseInt(prevOrders.rows[0].cnt, 10) > 0) {
-        return {
-          valid:   false,
-          rule:    'FIRST_ORDER_ONLY_VIOLATED',
-          message: 'This coupon is valid for first-time customers only.',
-        };
-      }
+  // A first order is a first purchase: orders left unpaid, or whose payment
+  // failed, don't count, so a customer who gave up on a checkout can still
+  // use it when they come back.
+  if (pre.customer_eligibility === 'FIRST_ORDER' && (customerId || guestEmail || phone)) {
+    const prevOrders = await db.query<{ cnt: string }>(
+      `SELECT COUNT(*) AS cnt FROM orders
+        WHERE payment_status IN ('paid', 'refunded', 'authorized', 'pending_confirmation')
+          AND (
+            ($1::uuid IS NOT NULL AND customer_id = $1::uuid)
+            OR ($2::text IS NOT NULL AND lower(guest_email) = $2)
+            OR ($3::text IS NOT NULL AND (shipping_address->>'phone' = $3 OR guest_phone = $3))
+          )`,
+      [customerId, guestEmail, phone],
+    );
+    if (parseInt(prevOrders.rows[0].cnt, 10) > 0) {
+      return {
+        valid:   false,
+        rule:    'FIRST_ORDER_ONLY_VIOLATED',
+        message: 'This coupon is valid for first-time customers only.',
+      };
     }
   }
 

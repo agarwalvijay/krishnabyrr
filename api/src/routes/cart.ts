@@ -373,7 +373,7 @@ router.post('/pincode', async (req: Request, res: Response, next: NextFunction) 
 
 router.post('/coupon', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { code, guestEmail } = req.body as { code: string; guestEmail?: string };
+    const { code, guestEmail, phone } = req.body as { code: string; guestEmail?: string; phone?: string };
 
     if (!code || typeof code !== 'string') {
       return res.status(400).json({ error: { message: 'code is required', code: 'VALIDATION_ERROR' } });
@@ -405,6 +405,7 @@ router.post('/coupon', async (req: Request, res: Response, next: NextFunction) =
       code:         code.trim().toUpperCase(),
       customerId,
       guestEmail:   guestEmail ?? null,
+      phone:        phone ?? null,
       cartSubtotal: subtotal,
       cartItems,
       db:           pool,

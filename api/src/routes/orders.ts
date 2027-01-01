@@ -168,11 +168,14 @@ router.post('/', optionalCustomerAuth, async (req: Request, res: Response, next:
 
     const customerId = req.customer?.id ?? null;
 
-    // Guest orders require guestEmail
-    if (!customerId && (!guestEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guestEmail.trim()))) {
-      res.status(400).json({ error: { message: 'guestEmail is required for guest checkout', code: 'VALIDATION_ERROR' } });
+    // A guest is known by their mobile number (the shipping phone); an email
+    // is optional, and when given must look like one.
+    if (guestEmail?.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guestEmail.trim())) {
+      res.status(400).json({ error: { message: 'Enter a valid email address, or leave it empty', code: 'VALIDATION_ERROR' } });
       return;
     }
+    const guestEmailClean = customerId ? null : (guestEmail?.trim().toLowerCase() || null);
+    const guestToken      = customerId ? null : crypto.randomBytes(24).toString('base64url');
 
     // ── Load cart ──────────────────────────────────────────────────────────────
     // Cart lives under one of two Redis keys depending on auth:
@@ -220,7 +223,8 @@ router.post('/', optionalCustomerAuth, async (req: Request, res: Response, next:
       couponResult = await validateCoupon({
         code:         couponCode.trim().toUpperCase(),
         customerId,
-        guestEmail:   guestEmail?.trim() ?? null,
+        guestEmail:   guestEmailClean,
+        phone:        shippingAddress.phone!.replace(/\D/g, ''),
         cartSubtotal: subtotalForCoupon,
         cartItems,
         db:           pool,
@@ -412,7 +416,7 @@ router.post('/', optionalCustomerAuth, async (req: Request, res: Response, next:
            shipping_address, billing_gstin,
            payment_status, payment_method, fulfillment_status,
            exchange_eligible_until, policy_snapshot,
-           razorpay_order_id, phonepe_transaction_id
+           razorpay_order_id, phonepe_transaction_id, guest_token
          ) VALUES (
            $1, $2, $3, $4,
            $5, $6, $7, $8,
@@ -420,11 +424,12 @@ router.post('/', optionalCustomerAuth, async (req: Request, res: Response, next:
            $12, $13,
            $16, $17, 'unfulfilled',
            $14, $15,
-           $18, $19
+           $18, $19, $20
          )
          RETURNING id, order_number, created_at`,
         [
-          orderNumber, customerId, guestEmail?.trim() ?? null, guestPhone?.replace(/\D/g, '') ?? null,
+          orderNumber, customerId, guestEmailClean,
+          customerId ? null : (guestPhone?.replace(/\D/g, '') || shippingAddress.phone!.replace(/\D/g, '')),
           JSON.stringify(lineItems), subtotal, discountAmount, couponResult?.valid ? couponResult.code : null,
           shipping, gst, total,
           JSON.stringify(normalizedAddress), billingGstin?.trim() ?? null,
@@ -433,6 +438,7 @@ router.post('/', optionalCustomerAuth, async (req: Request, res: Response, next:
           paymentMethod,
           rzpOrder?.id ?? null,
           ppResult?.merchantTransactionId ?? null,
+          guestToken,
         ],
       );
 
@@ -464,7 +470,7 @@ router.post('/', optionalCustomerAuth, async (req: Request, res: Response, next:
         await client.query(
           `INSERT INTO coupon_redemptions (coupon_id, customer_id, guest_email, order_id, discount_amount)
            VALUES ($1, $2, $3, $4, $5)`,
-          [couponResult.couponId, customerId, guestEmail?.trim() ?? null, order.id, discountAmount],
+          [couponResult.couponId, customerId, guestEmailClean, order.id, discountAmount],
         );
       }
 
@@ -531,7 +537,7 @@ router.post('/', optionalCustomerAuth, async (req: Request, res: Response, next:
           itemCount:       lineItems.reduce((s, i) => s + i.quantity, 0),
           itemNames:       lineItems.map(i => i.name),
           customerName:    normalizedAddress.name,
-          customerContact: guestEmail?.trim() ?? normalizedAddress.phone,
+          customerContact: normalizedAddress.phone,
           pincode:         normalizedAddress.pincode,
           paymentMethod:   'manual',
         });
@@ -584,6 +590,8 @@ router.post('/', optionalCustomerAuth, async (req: Request, res: Response, next:
             exchange_eligible_until: exchangeEligibleUntil,
             created_at:       order.created_at,
           },
+          // A guest's pass to this order's pages (GET ?token=, /pay, /invoice).
+          ...(guestToken ? { access_token: guestToken } : {}),
           payment: paymentPayload,
         },
       });
@@ -693,6 +701,26 @@ router.post('/:orderNumber/verify-payment', optionalCustomerAuth, async (req: Re
   }
 });
 
+/**
+ * Who may open an order: the signed-in customer who owns it, or a guest with
+ * the order's pass (given to the checkout browser) or, for older links, its
+ * email.
+ */
+function canOpenOrder(
+  req: Request,
+  order: { customer_id: string | null; guest_email: string | null; guest_token: string | null },
+  given: { email?: unknown; token?: unknown },
+): boolean {
+  if (req.customer && order.customer_id === req.customer.id) return true;
+  if (typeof given.token === 'string' && given.token && order.guest_token) {
+    const a = Buffer.from(given.token);
+    const b = Buffer.from(order.guest_token);
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) return true;
+  }
+  return typeof given.email === 'string' && !!given.email.trim() && !!order.guest_email
+    && order.guest_email.toLowerCase() === given.email.toLowerCase().trim();
+}
+
 // ── POST /api/orders/:orderNumber/pay ─────────────────────────────────────────
 // Re-opens payment for an order whose Razorpay checkout was closed before
 // paying. Razorpay accepts further payment attempts against the same order id,
@@ -702,14 +730,14 @@ router.post('/:orderNumber/verify-payment', optionalCustomerAuth, async (req: Re
 router.post('/:orderNumber/pay', optionalCustomerAuth, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { orderNumber } = req.params;
-    const { email } = req.body as { email?: string };
+    const { email, token } = req.body as { email?: string; token?: string };
 
     const { rows: [order] } = await pool.query<{
-      order_number: string; customer_id: string | null; guest_email: string | null;
+      order_number: string; customer_id: string | null; guest_email: string | null; guest_token: string | null;
       total: string; payment_status: string; payment_method: string | null;
       fulfillment_status: string; razorpay_order_id: string | null;
     }>(
-      `SELECT order_number, customer_id, guest_email, total::text, payment_status,
+      `SELECT order_number, customer_id, guest_email, guest_token, total::text, payment_status,
               payment_method, fulfillment_status, razorpay_order_id
          FROM orders WHERE order_number = $1`,
       [orderNumber.toUpperCase()],
@@ -719,10 +747,7 @@ router.post('/:orderNumber/pay', optionalCustomerAuth, async (req: Request, res:
       return;
     }
 
-    const isOwner = req.customer && order.customer_id === req.customer.id;
-    const isGuest = email && order.guest_email
-      && order.guest_email.toLowerCase() === email.toLowerCase().trim();
-    if (!isOwner && !isGuest) {
+    if (!canOpenOrder(req, order, { email, token })) {
       res.status(403).json({ error: { message: 'Access denied', code: 'FORBIDDEN' } });
       return;
     }
@@ -765,11 +790,11 @@ router.post('/:orderNumber/pay', optionalCustomerAuth, async (req: Request, res:
 router.get('/:orderNumber', optionalCustomerAuth, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { orderNumber } = req.params;
-    const { email } = req.query as { email?: string };
+    const { email, token } = req.query as { email?: string; token?: string };
 
     const { rows: [order] } = await pool.query(
       `SELECT
-         id, order_number, customer_id, guest_email, line_items,
+         id, order_number, customer_id, guest_email, guest_token, line_items,
          subtotal, discount_amount, coupon_code, shipping_amount, gst_amount, total,
          shipping_address, billing_gstin,
          payment_status, payment_method, fulfillment_status,
@@ -785,16 +810,13 @@ router.get('/:orderNumber', optionalCustomerAuth, async (req: Request, res: Resp
       return;
     }
 
-    // Access control: order must belong to authenticated customer OR guest email must match
-    const isOwner = req.customer && order.customer_id === req.customer.id;
-    const isGuest = email && order.guest_email && order.guest_email.toLowerCase() === email.toLowerCase().trim();
-
-    if (!isOwner && !isGuest) {
+    if (!canOpenOrder(req, order, { email, token })) {
       res.status(403).json({ error: { message: 'Access denied', code: 'FORBIDDEN' } });
       return;
     }
 
-    res.json({ data: order });
+    const { guest_token: _pass, ...shown } = order;
+    res.json({ data: shown });
   } catch (err) {
     next(err);
   }
@@ -814,15 +836,16 @@ router.get('/:orderNumber', optionalCustomerAuth, async (req: Request, res: Resp
 router.get('/:orderNumber/invoice', optionalCustomerAuth, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { orderNumber } = req.params;
-    const { email } = req.query as { email?: string };
+    const { email, token } = req.query as { email?: string; token?: string };
 
     const { rows: [accessRow] } = await pool.query<{
       id: string;
       customer_id: string | null;
       guest_email: string | null;
+      guest_token: string | null;
       fulfilled_at: Date | null;
     }>(
-      `SELECT id, customer_id, guest_email, fulfilled_at
+      `SELECT id, customer_id, guest_email, guest_token, fulfilled_at
        FROM orders WHERE order_number = $1`,
       [orderNumber.toUpperCase()],
     );
@@ -832,11 +855,7 @@ router.get('/:orderNumber/invoice', optionalCustomerAuth, async (req: Request, r
       return;
     }
 
-    const isOwner = req.customer && accessRow.customer_id === req.customer.id;
-    const isGuest = email && accessRow.guest_email
-      && accessRow.guest_email.toLowerCase() === email.toLowerCase().trim();
-
-    if (!isOwner && !isGuest) {
+    if (!canOpenOrder(req, accessRow, { email, token })) {
       res.status(403).json({ error: { message: 'Access denied', code: 'FORBIDDEN' } });
       return;
     }

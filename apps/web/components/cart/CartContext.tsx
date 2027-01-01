@@ -38,7 +38,7 @@ interface CartContextValue extends CartState {
   addItem:       (productId: string, quantity?: number) => Promise<void>;
   updateItem:    (itemId: string, quantity: number) => Promise<void>;
   removeItem:    (itemId: string) => Promise<void>;
-  applyCoupon:   (code: string, guestEmail?: string) => Promise<void>;
+  applyCoupon:   (code: string, guestEmail?: string, phone?: string) => Promise<void>;
   removeCoupon:  () => Promise<void>;
   clearCart:     () => Promise<void>;
 }
@@ -179,8 +179,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       });
   }, [state.cart, state.totals?.subtotal, pendingPromo, customer?.id, refreshCart]);
 
-  const applyCoupon = useCallback(async (code: string, guestEmail?: string) => {
-    await apiClient.post('/cart/coupon', { code, guestEmail });
+  const applyCoupon = useCallback(async (code: string, guestEmail?: string, phone?: string) => {
+    await apiClient.post('/cart/coupon', { code, guestEmail, phone });
     clearPromo();
     setPendingPromo(null);
     await refreshCart();
