@@ -125,7 +125,7 @@ export function ShopHeader({ device }: { device: Device }) {
     <div className="relative bg-white border-b border-gray-100 z-20" style={{ height }}>
       <span className="absolute rounded-full flex items-center justify-center"
         style={{ width: size, height: size, left, top, background: 'linear-gradient(145deg, #01327a 0%, #012169 55%, #010d3d 100%)', border: '1px solid #BF9B30', boxShadow: '0 8px 24px rgba(1,33,105,0.5)' }}>
-        <img src="/brand-logo.png" alt="" className="w-[96%] h-[96%] rounded-full object-contain" />
+        <img src="/brand-feather.png" alt="" className="w-[96%] h-[96%] rounded-full object-contain" />
       </span>
       {phone ? (
         <span className="absolute right-4 top-1/2 -translate-y-1/2 flex gap-5 text-gray-400 text-lg">◫ ◯ ☰</span>

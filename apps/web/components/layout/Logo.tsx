@@ -18,7 +18,7 @@ export default function Logo({
   const inner = (
     <span className="flex items-center gap-2.5">
       <Image
-        src="/brand/logo.png"
+        src="/brand/feather.png"
         alt="Krishna's Bliss"
         width={200}
         height={200}

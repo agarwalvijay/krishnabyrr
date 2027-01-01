@@ -53,7 +53,7 @@ export default function LoginPage() {
               style={{ outline: '1.5px solid #BF9B30' }}
             >
               <img
-                src="/brand-logo.png"
+                src="/brand-feather.png"
                 alt="Krishna's Bliss"
                 className="w-full h-full object-contain"
               />

@@ -50,9 +50,9 @@ export const metadata: Metadata = {
     type: 'website',
   },
   icons: {
-    icon: '/brand/icon.png',
-    shortcut: '/brand/icon.png',
-    apple: '/brand/apple-icon.png',
+    icon: '/brand/feather-icon.png',
+    shortcut: '/brand/feather-icon.png',
+    apple: '/brand/feather-apple.png',
   },
 };
 

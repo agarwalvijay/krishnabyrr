@@ -662,7 +662,7 @@ export default function HeaderClient({ collections, tagGroups, categories, navBa
               {/* Inner navy ring gives the feather depth and separation from the gold border */}
               <span className="flex w-[96%] h-[96%] rounded-full items-center justify-center overflow-hidden">
                 <Image
-                  src="/brand/logo.png"
+                  src="/brand/feather.png"
                   alt="Krishna's Bliss"
                   width={200}
                   height={200}
