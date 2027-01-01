@@ -33,7 +33,59 @@ interface Product {
   status: 'active' | 'draft' | 'archived';
   primary_image: { gcs_path: string; alt_text: string } | null;
   first_category?: string;
+  categories?: string[];
+  tags?: Array<{ group: string; label: string; value: string }>;
+  collections?: string[];
+  hsn_code?: string | null;
+  gst_rate?: number | string | null;
+  image_count?: number;
   created_at: string;
+}
+
+const missingCls = 'text-kb-amber text-xs';
+
+/** Category, occasion and the other tags: what the shop files it under. */
+function FilingCell({ p }: { p: Product }) {
+  const cats = p.categories?.length ? p.categories : (p.first_category ? [p.first_category] : []);
+  const tags = p.tags ?? [];
+  const occasions = tags.filter((t) => t.group === 'occasion');
+  const others = tags.filter((t) => t.group !== 'occasion');
+  const grouped = new Map<string, string[]>();
+  for (const t of others) grouped.set(t.label, [...(grouped.get(t.label) ?? []), t.value]);
+  return (
+    <div className="space-y-1 min-w-[160px]">
+      <p className="text-kb-charcoal">
+        {cats.length ? cats.join(', ') : <span className={missingCls}>No category</span>}
+      </p>
+      <div className="flex flex-wrap gap-1">
+        {occasions.length ? occasions.map((o) => (
+          <span key={o.value} className="px-1.5 py-0.5 rounded bg-kb-teal/10 text-kb-teal text-[11px] leading-none">{o.value}</span>
+        )) : <span className={missingCls}>No occasion</span>}
+      </div>
+      {(grouped.size > 0 || (p.collections?.length ?? 0) > 0) && (
+        <p className="text-xs text-kb-muted">
+          {[...grouped].map(([label, vals]) => `${label}: ${vals.join(', ')}`)
+            .concat(p.collections?.length ? [`In: ${p.collections.join(', ')}`] : [])
+            .join(' · ')}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** HSN, GST and photos: the things that block going live when missing. */
+function ChecksCell({ p }: { p: Product }) {
+  const photos = p.image_count ?? (p.primary_image ? 1 : 0);
+  const gst = p.gst_rate != null && p.gst_rate !== '' ? `${Number(p.gst_rate)}% GST` : null;
+  return (
+    <div className="space-y-0.5 text-xs whitespace-nowrap">
+      <p>{p.hsn_code ? <span className="text-kb-charcoal">HSN {p.hsn_code}</span> : <span className={missingCls}>No HSN</span>}
+        {gst && <span className="text-kb-muted"> · {gst}</span>}</p>
+      <p>{photos > 0
+        ? <span className="text-kb-muted">{photos} photo{photos === 1 ? '' : 's'}</span>
+        : <span className={missingCls}>No photos</span>}</p>
+    </div>
+  );
 }
 
 interface ProductsResponse {
@@ -873,16 +925,16 @@ export default function ProductList() {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-100">
-                <th className="px-4 py-3 text-left w-10">
+                <th className="px-3 py-3 text-left w-10">
                   <input type="checkbox" checked={allSelected} onChange={toggleAll} className="rounded" aria-label="Select all" />
                 </th>
                 <th className="px-2 py-3 text-left w-14"></th>
-                {([['name', 'Name / SKU'], [null, 'Category'], ['mrp', 'Price'], ['stock_qty', 'Stock'], ['status', 'Status']] as Array<[SortCol | null, string]>).map(([col, label]) => {
-                  if (!col) return <th key={label} className="px-4 py-3 text-left font-medium text-kb-muted">{label}</th>;
+                {([['name', 'Name / SKU'], [null, 'Category & occasion'], ['mrp', 'Price'], ['stock_qty', 'Stock'], [null, 'HSN & photos'], ['status', 'Status']] as Array<[SortCol | null, string]>).map(([col, label]) => {
+                  if (!col) return <th key={label} className={`px-3 py-3 text-left font-medium text-kb-muted ${label === 'HSN & photos' ? 'hidden xl:table-cell' : ''}`}>{label}</th>;
                   const active = sortCol === col;
                   return (
                     <th key={col} onClick={() => handleSortCol(col)}
-                      className={`px-4 py-3 text-left font-medium cursor-pointer select-none whitespace-nowrap transition-colors ${
+                      className={`px-3 py-3 text-left font-medium cursor-pointer select-none whitespace-nowrap transition-colors ${
                         active ? 'text-kb-teal' : 'text-kb-muted hover:text-kb-charcoal'}`}>
                       <span className="inline-flex items-center gap-1">
                         {label}
@@ -891,7 +943,7 @@ export default function ProductList() {
                     </th>
                   );
                 })}
-                <th className="px-4 py-3 w-12"></th>
+                <th className="px-3 py-3 w-12"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-50">
@@ -900,21 +952,23 @@ export default function ProductList() {
                 const editingStock = editing?.id === p.id && editing.what === 'stock';
                 return (
                   <tr key={p.id} onClick={(e) => openRow(e, p)} className="hover:bg-gray-50 transition-colors cursor-pointer">
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3">
                       <input type="checkbox" checked={selected.has(p.id)} onChange={() => toggleOne(p.id)} className="rounded"
                         aria-label={`Select ${p.name}`} />
                     </td>
                     <td className="px-2 py-3">
                       <ProductThumb image={p.primary_image} name={p.name} />
                     </td>
-                    <td className="px-4 py-3 max-w-xs">
+                    <td className="px-3 py-3 max-w-xs">
                       <Link to={`/products/${p.id}/edit`} className="font-medium text-kb-charcoal line-clamp-2 hover:text-kb-teal">{p.name}</Link>
                       <p className="text-xs text-kb-muted mt-0.5">{p.sku}</p>
+                      {/* Narrow screens: HSN and photos here instead of their own column. */}
+                      <div className="xl:hidden mt-1"><ChecksCell p={p} /></div>
                     </td>
-                    <td className="px-4 py-3 text-kb-muted">
-                      {p.first_category ?? <span className="text-kb-amber text-xs">None</span>}
+                    <td className="px-3 py-3">
+                      <FilingCell p={p} />
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3">
                       {editingPrice ? (
                         <PriceEditor product={p} onDone={() => setEditing(null)} />
                       ) : (
@@ -924,7 +978,7 @@ export default function ProductList() {
                         </button>
                       )}
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3">
                       {editingStock ? (
                         <StockEditor product={p} onDone={() => setEditing(null)} />
                       ) : (
@@ -934,10 +988,13 @@ export default function ProductList() {
                         </button>
                       )}
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3 hidden xl:table-cell">
+                      <ChecksCell p={p} />
+                    </td>
+                    <td className="px-3 py-3">
                       <StatusBadge status={p.status} />
                     </td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="px-3 py-3 text-right">
                       <RowMenu>
                         {(close) => (
                           <>

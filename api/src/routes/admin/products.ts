@@ -245,7 +245,30 @@ router.get('/', requireAuth, async (req, res, next) => {
            WHERE pc.product_id = p.id
            ORDER BY cd.depth DESC, cd.name
            LIMIT 1
-         ) AS first_category
+         ) AS first_category,
+         -- Every assigned category, less any that is just the parent of
+         -- another assigned one (Silks when Maheshwari Silk is also set).
+         (SELECT COALESCE(json_agg(cd.name ORDER BY cd.depth DESC, cd.name), '[]'::json)
+            FROM cat_depth cd
+            JOIN product_categories pc ON pc.category_id = cd.id
+           WHERE pc.product_id = p.id
+             AND NOT EXISTS (
+               SELECT 1 FROM product_categories pc2
+               JOIN categories c2 ON c2.id = pc2.category_id
+               WHERE pc2.product_id = p.id AND c2.parent_id = cd.id)
+         ) AS categories,
+         (SELECT COALESCE(json_agg(json_build_object('group', t.group_name, 'label', COALESCE(tg.label, t.group_name), 'value', t.value)
+                                   ORDER BY tg.display_order, t.group_name, t.value), '[]'::json)
+            FROM product_tags pt
+            JOIN tags t ON t.id = pt.tag_id
+            LEFT JOIN tag_groups tg ON tg.name = t.group_name
+           WHERE pt.product_id = p.id
+         ) AS tags,
+         (SELECT COALESCE(json_agg(col.name ORDER BY col.name), '[]'::json)
+            FROM collection_products cp
+            JOIN collections col ON col.id = cp.collection_id
+           WHERE cp.product_id = p.id
+         ) AS collections
        FROM products p
        ${where}
        ORDER BY ${orderBy}
