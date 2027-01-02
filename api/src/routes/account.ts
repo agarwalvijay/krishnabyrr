@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import pool from '../db/client';
 import { requireCustomerAuth } from '../middleware/auth';
+import { deleteCustomer } from '../services/customer-delete';
 
 const router = Router();
 
@@ -332,6 +333,31 @@ router.delete('/device-token', requireCustomerAuth, async (req, res, next) => {
     );
 
     res.json({ data: { unregistered: true } });
+  } catch (err) { next(err); }
+});
+
+// ── DELETE /api/account ──────────────────────────────────────────────────────
+// The customer deletes their own account (App Store rule 5.1.1(v)). The body
+// must be { confirm: 'DELETE' } so that no stray request can do it. Past orders
+// are kept for tax records, unlinked from the account: see deleteCustomer.
+router.delete('/', requireCustomerAuth, async (req, res, next) => {
+  try {
+    if ((req.body as { confirm?: string } | undefined)?.confirm !== 'DELETE') {
+      res.status(422).json({ error: { message: 'Confirm the deletion to continue.', code: 'CONFIRM_REQUIRED' } });
+      return;
+    }
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await deleteCustomer(client, req.customer!.id);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+    res.json({ data: { deleted: true } });
   } catch (err) { next(err); }
 });
 

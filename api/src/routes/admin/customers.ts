@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import pool from '../../db/client';
 import { requireAuth } from '../../middleware/auth';
+import { deleteCustomer } from '../../services/customer-delete';
 
 const router = Router();
 
@@ -343,8 +344,8 @@ router.post('/:id/link-order', requireAuth, async (req, res, next) => {
 });
 
 // ── DELETE /api/admin/customers/:id ──────────────────────────────────────────
-// Unlinks all orders (sets customer_id = NULL) then deletes the customer.
-// Addresses, wishlists, device tokens are cascade-deleted automatically.
+// Deletes the customer; orders, exchanges and coupon use are kept but
+// unlinked. See deleteCustomer.
 
 router.delete('/:id', requireAuth, async (req, res, next) => {
   try {
@@ -353,13 +354,7 @@ router.delete('/:id', requireAuth, async (req, res, next) => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      // Unlink orders so they become guest orders — preserves order history
-      await client.query(
-        `UPDATE orders SET customer_id = NULL, updated_at = NOW() WHERE customer_id = $1`, [id]
-      );
-      const { rows: [deleted] } = await client.query(
-        `DELETE FROM customers WHERE id = $1 RETURNING id, name, email`, [id]
-      );
+      const deleted = await deleteCustomer(client, id);
       if (!deleted) {
         await client.query('ROLLBACK');
         res.status(404).json({ error: { message: 'Customer not found', code: 'NOT_FOUND' } });

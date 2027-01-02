@@ -73,6 +73,25 @@ export default function ProfilePage() {
     router.push('/');
   };
 
+  // Delete account: a second step asks to confirm before anything happens
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting]                 = useState(false);
+  const [deleteError, setDeleteError]           = useState<string | null>(null);
+
+  const handleDeleteAccount = useCallback(async () => {
+    setDeleteError(null);
+    setDeleting(true);
+    try {
+      await apiClient.delete('/account', { data: { confirm: 'DELETE' } });
+      logout();
+      router.replace('/');
+    } catch (err: unknown) {
+      const ax = err as { response?: { data?: { error?: { message?: string } } } };
+      setDeleteError(ax?.response?.data?.error?.message ?? 'Could not delete your account. Please try again.');
+      setDeleting(false);
+    }
+  }, [logout, router]);
+
   return (
     <AccountLayout title="My Profile">
       <div className="space-y-6">
@@ -214,6 +233,56 @@ export default function ProfilePage() {
           >
             Sign Out
           </button>
+        </div>
+
+        {/* Delete account */}
+        <div className="bg-white rounded-2xl p-6 shadow-sm">
+          <h2 className="font-semibold text-sm mb-1" style={{ color: 'var(--kb-charcoal)' }}>Delete Account</h2>
+          <p className="text-xs mb-4" style={{ color: 'var(--kb-muted)' }}>
+            Permanently delete your account, saved addresses and wishlist.
+          </p>
+
+          {!confirmingDelete ? (
+            <button
+              onClick={() => setConfirmingDelete(true)}
+              className="px-6 py-2.5 rounded-xl text-sm font-semibold border transition-colors"
+              style={{ color: 'var(--kb-error)', borderColor: 'rgba(192,57,43,0.3)' }}
+            >
+              Delete My Account
+            </button>
+          ) : (
+            <div className="rounded-xl p-4 space-y-3" style={{ background: 'rgba(192,57,43,0.06)' }}>
+              <p className="text-sm font-semibold" style={{ color: 'var(--kb-error)' }}>Delete your account?</p>
+              <ul className="text-xs space-y-1.5 list-disc pl-4" style={{ color: 'var(--kb-charcoal)' }}>
+                <li>Your profile, saved addresses, wishlist and sign-in are deleted. This can&apos;t be undone.</li>
+                <li>We keep a record of your past orders because tax law requires it, but it is no longer linked to an account.</li>
+                <li>Any order on its way will still be delivered, and we&apos;ll keep you updated on WhatsApp.</li>
+              </ul>
+              {deleteError && (
+                <p className="text-sm px-3 py-2 rounded-lg" style={{ background: 'rgba(192,57,43,0.08)', color: 'var(--kb-error)' }}>
+                  {deleteError}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={handleDeleteAccount}
+                  disabled={deleting}
+                  className="px-5 py-2.5 rounded-xl text-white text-sm font-semibold disabled:opacity-60"
+                  style={{ background: 'var(--kb-error)' }}
+                >
+                  {deleting ? 'Deleting…' : 'Yes, Delete My Account'}
+                </button>
+                <button
+                  onClick={() => { setConfirmingDelete(false); setDeleteError(null); }}
+                  disabled={deleting}
+                  className="px-5 py-2.5 rounded-xl text-sm font-semibold border"
+                  style={{ color: 'var(--kb-charcoal)', borderColor: 'rgba(0,0,0,0.15)' }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
       </div>
