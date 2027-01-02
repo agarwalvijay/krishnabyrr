@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import AccountLayout from '@/components/account/AccountLayout';
 import { useCustomerAuth, useCustomer } from '@/contexts/AuthContext';
@@ -68,10 +68,17 @@ export default function ProfilePage() {
     }
   }, [currentPw, newPw, confirmPw, hasPassword, refreshCustomer]);
 
-  const handleSignOut = () => {
-    logout();
-    router.push('/');
-  };
+  // Signing out here would make AccountLayout send the visitor to the sign-in
+  // page before router.push('/') lands. So go home first and sign out as this
+  // page unmounts.
+  const signOutOnLeave = useRef(false);
+  useEffect(() => () => { if (signOutOnLeave.current) logout(); }, [logout]);
+  const leaveSignedOut = useCallback(() => {
+    signOutOnLeave.current = true;
+    router.replace('/');
+  }, [router]);
+
+  const handleSignOut = () => leaveSignedOut();
 
   // Delete account: a second step asks to confirm before anything happens
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -83,14 +90,13 @@ export default function ProfilePage() {
     setDeleting(true);
     try {
       await apiClient.delete('/account', { data: { confirm: 'DELETE' } });
-      logout();
-      router.replace('/');
+      leaveSignedOut();
     } catch (err: unknown) {
       const ax = err as { response?: { data?: { error?: { message?: string } } } };
       setDeleteError(ax?.response?.data?.error?.message ?? 'Could not delete your account. Please try again.');
       setDeleting(false);
     }
-  }, [logout, router]);
+  }, [leaveSignedOut]);
 
   return (
     <AccountLayout title="My Profile">
