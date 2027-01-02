@@ -237,6 +237,13 @@ export default async function ProductDetailPage({ params }: { params: Params }) 
             )}
           </ul>
 
+          {/* Short description: a note about this piece, e.g. what the fabric suits */}
+          {product.short_desc?.trim() && (
+            <p className="mb-5 rounded-xl bg-[#f7f2ea] border border-[#eadfcf] px-4 py-3 text-sm leading-relaxed text-kb-charcoal">
+              {product.short_desc.trim()}
+            </p>
+          )}
+
           {/* Stock status */}
           <div className="flex items-center gap-2 mb-5">
             {status === 'in_stock' && (

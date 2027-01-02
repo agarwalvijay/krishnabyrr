@@ -1011,7 +1011,7 @@ export default function ProductForm() {
                   {...register('short_desc')}
                   rows={2}
                   maxLength={150}
-                  placeholder="One-line product summary shown on listing pages…"
+                  placeholder="A short note shown on the product page under the details, e.g. Bottom is 3 m, enough for a farshi salwar, sharara or gharara"
                 />
               </div>
 
