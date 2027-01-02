@@ -26,7 +26,11 @@
     },
     "ios": {
       "bundleIdentifier": "com.krishnasbliss.shop",
-      "supportsTablet": false
+      "supportsTablet": false,
+      "buildNumber": "1",
+      "config": {
+        "usesNonExemptEncryption": false
+      }
     },
     "plugins": [
       [

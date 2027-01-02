@@ -15,3 +15,6 @@ GoogleService-Info.plist
 
 # Firebase Admin SDK — never commit (contains private key)
 # krishna-s-bliss-firebase-adminsdk-*.json
+
+# iOS is generated from app.json at build time (expo prebuild); EAS builds it fresh
+/ios/
